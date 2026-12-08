@@ -309,6 +309,50 @@ trim_known_subtitle_credit_tail() {
   printf '%s' "$text"
 }
 
+# Write an OpenRouter chat request with inline audio to $3.
+build_openrouter_request() {
+  local audio="$1" format="$2" out="$3" audio_b64 chat_prompt
+  chat_prompt="$KWISPR_TRANSCRIPTION_PROMPT"
+  if [[ -n "$KWISPR_VOCABULARY" ]]; then
+    chat_prompt+=$'\nVocabulary (use these spellings only when heard): '
+    chat_prompt+="$KWISPR_VOCABULARY"
+  fi
+  audio_b64="$(mktemp)"
+  base64 -w0 "$audio" > "$audio_b64"
+  jq -n \
+    --arg model "$KWISPR_MODEL" \
+    --arg prompt "$chat_prompt" \
+    --arg format "$format" \
+    --argjson max_tokens "${KWISPR_CHAT_MAX_TOKENS:-null}" \
+    --arg reasoning_effort "$KWISPR_CHAT_REASONING_EFFORT" \
+    --rawfile audio "$audio_b64" \
+    '{model:$model,messages:[{role:"user",content:[{type:"text",text:$prompt},{type:"input_audio",input_audio:{data:$audio,format:$format}}]}]}
+     + (if $max_tokens == null then {} else {max_tokens:$max_tokens} end)
+     + (if $reasoning_effort == "" then {} else {reasoning:{effort:$reasoning_effort}} end)' \
+    > "$out"
+  rm -f "$audio_b64"
+}
+
+# Speech-quality mono MP3: roughly 5x smaller than 16 kHz PCM WAV.
+compress_audio_mp3() {
+  local src="$1" dst="$2"
+  command -v ffmpeg >/dev/null 2>&1 || return 1
+  ffmpeg -hide_banner -loglevel error -nostdin -y -i "$src" \
+    -ac 1 -ar 16000 -c:a libmp3lame -b:a 48k "$dst" 2>/dev/null \
+    && [[ -s "$dst" ]]
+}
+
+# Network errors, rate limits, server errors and provider-side timeouts
+# (which OpenRouter can surface as 400) are worth another attempt.
+is_retryable_failure() {
+  local code="$1" body_file="$2"
+  case "$code" in
+    000|408|429|5??) return 0 ;;
+    400) grep -qiE 'timed? ?out|timeout' "$body_file" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
 transcribe() {
   local wav="$1"
   local txt="${wav%.wav}.txt"
@@ -345,6 +389,7 @@ transcribe() {
     curl_args+=(-H "X-Title: $KWISPR_APP_TITLE")
   fi
 
+  local request_json="" compressed_audio=""
   case "$KWISPR_BACKEND" in
     openai-transcriptions)
       # Keep prompts opt-in: bilingual instructions can cause Whisper to
@@ -379,27 +424,8 @@ transcribe() {
       fi
       ;;
     openrouter-chat)
-      local request_json audio_b64 chat_prompt
-      chat_prompt="$KWISPR_TRANSCRIPTION_PROMPT"
-      if [[ -n "$KWISPR_VOCABULARY" ]]; then
-        chat_prompt+=$'\nVocabulary (use these spellings only when heard): '
-        chat_prompt+="$KWISPR_VOCABULARY"
-      fi
       request_json="$(mktemp)"
-      audio_b64="$(mktemp)"
-      base64 -w0 "$wav" > "$audio_b64"
-      jq -n \
-        --arg model "$KWISPR_MODEL" \
-        --arg prompt "$chat_prompt" \
-        --arg format "$KWISPR_AUDIO_FORMAT" \
-        --argjson max_tokens "${KWISPR_CHAT_MAX_TOKENS:-null}" \
-        --arg reasoning_effort "$KWISPR_CHAT_REASONING_EFFORT" \
-        --rawfile audio "$audio_b64" \
-        '{model:$model,messages:[{role:"user",content:[{type:"text",text:$prompt},{type:"input_audio",input_audio:{data:$audio,format:$format}}]}]}
-         + (if $max_tokens == null then {} else {max_tokens:$max_tokens} end)
-         + (if $reasoning_effort == "" then {} else {reasoning:{effort:$reasoning_effort}} end)' \
-        > "$request_json"
-      rm -f "$audio_b64"
+      build_openrouter_request "$wav" "$KWISPR_AUDIO_FORMAT" "$request_json"
       curl_args+=(
         -H "Content-Type: application/json"
         --data-binary "@$request_json"
@@ -411,8 +437,31 @@ transcribe() {
       ;;
   esac
 
-  http_code="$(curl "${curl_args[@]}" || echo "000")"
-  [[ -n "${request_json:-}" ]] && rm -f "$request_json"
+  # Retry transient failures. Large inline audio can make the upstream
+  # provider (e.g. Alibaba via OpenRouter) fail with HTTP 400 "Download
+  # multimodal file timed out"; resending the same WAV keeps failing, so
+  # OpenRouter retries send a much smaller MP3 when ffmpeg can produce one.
+  local attempt=1 max_attempts=3
+  while :; do
+    : > "$response"
+    http_code="$(curl "${curl_args[@]}" || true)"
+    # On network errors curl reports 000 (or nothing); normalize either way.
+    [[ "$http_code" =~ ^[0-9]{3}$ ]] || http_code="000"
+    [[ "$http_code" == "200" ]] && break
+    (( attempt < max_attempts )) && is_retryable_failure "$http_code" "$response" || break
+    echo "HTTP $http_code (attempt $attempt/$max_attempts): $(cat "$response" 2>/dev/null)" >&2
+    if [[ "$KWISPR_BACKEND" == "openrouter-chat" && -z "$compressed_audio" ]]; then
+      compressed_audio="$(mktemp --suffix=.mp3)"
+      if compress_audio_mp3 "$wav" "$compressed_audio"; then
+        build_openrouter_request "$compressed_audio" mp3 "$request_json"
+      fi
+    fi
+    status "⏳ Retrying ($((attempt + 1))/$max_attempts)"
+    sleep "$attempt"
+    attempt=$((attempt + 1))
+  done
+  [[ -n "$request_json" ]] && rm -f "$request_json"
+  [[ -n "$compressed_audio" ]] && rm -f "$compressed_audio"
 
   if [[ "$http_code" != "200" ]]; then
     local retry_cmd="$SCRIPT_DIR/kwispr.sh retry \"$wav\""
