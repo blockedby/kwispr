@@ -147,12 +147,19 @@ model catalog run both. KDE also tracks its documentation and bundled files.
 Pushes to `main`, manual runs and release checks always run both native suites,
 including Vulkan. No PR build cache or package binaries feed release builds.
 
-PRs use Docker BuildKit's GitHub Actions cache for the Arch builder layers.
-Rust also caches Cargo downloads, compiled dependencies and the full native
+KDE PR checks install the same Arch dependencies in a disposable Podman
+container and run the full suite there, without saving a builder image. The
+previous image cache took 2m18s just to materialize the warm builder.
+Against a 2m08s uncached baseline, KDE finished in 1m44s and 1m33s in
+the two attempts of run `48123482870` (whole CI: 2m52s and 4m02s).
+
+Rust PR checks use Docker BuildKit's GitHub Actions cache for the Arch
+builder layers, Cargo downloads, compiled dependencies and the full native
 Vulkan/CPU install in a layer keyed by its parent toolchain image, manifests,
 lockfile, vendored sources and CI recipe. The test step mounts the actual
 checkout read-only and always recompiles the application and runs its tests.
-No registry credentials or package write permissions are required.
+The Rust job went from 8m03s uncached to 2m16s warm. Neither native job
+requires registry credentials or package write permissions.
 
 Native packages are **not** built on every PR (each takes tens of minutes);
 they run in the release workflow and in the manual candidates workflow.
