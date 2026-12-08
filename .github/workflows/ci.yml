@@ -63,22 +63,9 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: Build and test in the KDE dev container
-        if: github.event_name != 'pull_request' || inputs.ref != ''
+        env:
+          KWISPR_KDE_EPHEMERAL: ${{ github.event_name == 'pull_request' && inputs.ref == '' && '1' || '0' }}
         run: ./kde-whisper/scripts/podman-test.sh
-      - uses: docker/setup-buildx-action@v3
-        if: github.event_name == 'pull_request' && inputs.ref == ''
-      - uses: docker/build-push-action@v6
-        if: github.event_name == 'pull_request' && inputs.ref == ''
-        with:
-          context: kde-whisper
-          file: kde-whisper/Containerfile
-          tags: kwispr-kde-dev
-          load: true
-          cache-from: type=gha,scope=kde-builder
-          cache-to: type=gha,scope=kde-builder,mode=max
-      - name: Test with cached KDE builder
-        if: github.event_name == 'pull_request' && inputs.ref == ''
-        run: KWISPR_KDE_PREBUILT_DOCKER=1 ./kde-whisper/scripts/podman-test.sh
   rust:
     needs: lint
     if: needs.lint.outputs.rust != 'skip'
