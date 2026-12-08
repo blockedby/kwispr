@@ -7,7 +7,14 @@ RUN apt-get update \
     cmake ninja-build extra-cmake-modules pkg-config \
     qt6-base-dev qt6-tools-dev \
     libkf6coreaddons-dev libkf6dbusaddons-dev libkf6globalaccel-dev libkf6statusnotifieritem-dev \
-    cargo rustc clang libclang-dev \
+    curl clang libclang-dev \
     libvulkan-dev glslc spirv-headers \
     python3 \
   && rm -rf /var/lib/apt/lists/*
+
+# Debian 13 ships rustc 1.85; the locked dependency graph (ort 2.0) needs 1.88+.
+# Pin the toolchain so package builds are reproducible.
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain 1.90.0 --no-modify-path \
+  && rustc --version && cargo --version
