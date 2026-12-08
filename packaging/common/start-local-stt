@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Package-install launcher for the local STT user service. Mirrors the
+# launcher install.sh generates, but resolves per-user paths at run time.
+set -euo pipefail
+prefix=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../.." && pwd)
+config_file=${KWISPR_CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/kwispr/config.env}
+if [[ -r "$config_file" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$config_file"
+  set +a
+fi
+: "${KWISPR_MODEL_DIR:=${XDG_DATA_HOME:-$HOME/.local/share}/kwispr/models}"
+: "${KWISPR_LOCAL_STT_HOST:=127.0.0.1}"
+: "${KWISPR_LOCAL_STT_PORT:=19650}"
+export KWISPR_MODEL_DIR
+unset KWISPR_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY
+exec "$prefix/lib/kwispr/local-stt/kwispr-local-stt" \
+  --host "$KWISPR_LOCAL_STT_HOST" --port "$KWISPR_LOCAL_STT_PORT" \
+  --catalog "$prefix/share/kwispr/runtime/models/local-stt-catalog.json"

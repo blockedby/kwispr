@@ -1,0 +1,87 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # Reused by release.yml to check the exact merged revision before packaging.
+  workflow_call:
+    inputs:
+      ref:
+        description: Full commit SHA to check
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  python:
+    name: python (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Disjoint shards of `python3 -m unittest discover`; see scripts/ci/python-tests.py.
+        group: [shell, installer, meetings, other]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Runtime tools used by the tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg jq desktop-file-utils
+      - name: Run test group
+        env:
+          GROUP: ${{ matrix.group }}
+        run: python3 scripts/ci/python-tests.py "$GROUP"
+  kde:
+    name: kde-whisper (Podman, ctest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Build and test in the KDE dev container
+        run: ./kde-whisper/scripts/podman-test.sh
+  rust:
+    name: rust-local-stt (Podman, cargo test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Build the Rust builder image
+        run: podman build -t kwispr-local-stt-builder -f rust-local-stt/Containerfile rust-local-stt
+      - name: cargo test
+        run: |
+          podman run --rm -v "$PWD":/work:Z -w /work/rust-local-stt \
+            kwispr-local-stt-builder cargo test --locked
+  lint:
+    name: workflow and shell syntax
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: actionlint
+        run: docker run --rm -v "$PWD":/repo:ro -w /repo docker.io/rhysd/actionlint:1.7.7 -color
+      - name: bash -n
+        run: |
+          for script in kwispr.sh install.sh setup.sh packaging/common/build.sh packaging/common/start-local-stt \
+                        packaging/debian/build.sh scripts/release/*.sh; do
+            bash -n "$script"
+          done

@@ -1,0 +1,13 @@
+# Debian 13 (trixie) builder for kwispr_<version>-1_amd64.deb.
+FROM docker.io/library/debian:trixie
+
+RUN apt-get update \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential ca-certificates git dpkg-dev file \
+    cmake ninja-build extra-cmake-modules pkg-config \
+    qt6-base-dev qt6-tools-dev \
+    libkf6coreaddons-dev libkf6dbusaddons-dev libkf6globalaccel-dev libkf6statusnotifieritem-dev \
+    cargo rustc clang libclang-dev \
+    libvulkan-dev glslc spirv-headers \
+    python3 \
+  && rm -rf /var/lib/apt/lists/*

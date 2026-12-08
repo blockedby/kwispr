@@ -1,0 +1,154 @@
+# Releases, packages and CI
+
+The version lives in the root [`VERSION`](../VERSION) file as plain
+`MAJOR.MINOR.PATCH` (for example `1.1.0`). The Git tag adds a `v` prefix:
+`v1.1.0`. CI never bumps the number itself.
+
+## Releasing through a PR
+
+1. Open a PR into `main` from a branch of this repository that:
+   - changes `VERSION` to a number **higher than every existing `vX.Y.Z` tag**
+     (`v1.0.0` already exists, so the first pipeline release is `1.0.1` or later);
+   - adds non-empty release notes in `docs/releases/<VERSION>.md`.
+2. Once the version is approved, add the **`release`** label *before* merging.
+3. Merge the PR. Only this authorizes building and publishing the exact merge commit.
+4. The release appears under GitHub Releases after every check, build and
+   verification step has passed.
+
+Nothing else publishes: merging without the label, adding the label to an
+open or closed-unmerged PR, adding it after the merge, pushing to `main` or
+pushing a tag all do nothing. Bump the patch number (`1.0.1`) for fixes and the
+minor number (`1.1.0`) for new features.
+
+## What the release workflow does
+
+[`release.yml`](../.github/workflows/release.yml) runs on `pull_request: closed`
+into `main` and only continues when the PR was merged and carries `release`.
+
+1. **plan** – [`plan.py`](../scripts/release/plan.py) checks the event, label,
+   base branch and repository, that the checkout is exactly
+   `merge_commit_sha`, that the PR changed `VERSION`, that `VERSION` is plain
+   semver above all stable tags, and that release notes exist.
+2. **checks** – the full [CI workflow](../.github/workflows/ci.yml) on that commit.
+3. **native** (matrix `arch`, `debian`) –
+   [`native-packages.sh`](../scripts/release/native-packages.sh) creates the
+   source archive with `git archive`, builds the package in a disposable
+   builder container, then installs it into a *fresh* `archlinux:latest` or
+   `debian:trixie` container (so build dependencies cannot hide missing
+   runtime dependencies), runs [`installed-test.py`](../packaging/installed-test.py),
+   reinstalls it and removes it again.
+4. **publish** – [`assemble.py`](../scripts/release/assemble.py) verifies each
+   matrix job's `SHA256SUMS`, that both jobs packaged the same commit, version
+   and byte-identical source archive, and writes the public assets.
+   [`publish.py`](../scripts/release/publish.py) refuses existing or superseded
+   tags/releases, creates the annotated tag `v<VERSION>` on the merge commit,
+   uploads everything to a **draft** release, downloads it again, verifies the
+   SHA-256 of every byte against the local manifest and only then publishes.
+
+A failure before publish creates no tag. If upload or verification fails
+after the tag was created, the tag and draft are left for inspection; nothing
+is overwritten or retried automatically. A source fix gets a new version.
+
+The workflow uses `pull_request`, not `pull_request_target`. Release PRs must
+come from a branch of this repository (fork PRs get a read-only token). If a
+bot merges with `GITHUB_TOKEN`, GitHub may suppress the follow-up run, so merge
+release PRs in the UI or as a maintainer.
+
+## Release assets
+
+The names are a contract shared with the self-update logic:
+
+| Asset | Contents |
+|---|---|
+| `kwispr-<ver>-1-x86_64.pkg.tar.zst` | Arch Linux package |
+| `kwispr_<ver>-1_amd64.deb` | Debian 13 (trixie) package |
+| `kwispr-<ver>.tar.gz` | `git archive` of the tag, top directory `kwispr-<ver>/`, includes `VERSION` |
+| `SHA256SUMS` | `sha256sum` format with bare file names, covering the three files above |
+
+Verify a download with `sha256sum --check --ignore-missing SHA256SUMS`.
+Build provenance (`SOURCE.json` with the commit, `BUILDER.txt` with the builder
+image ID) stays in the workflow run artifacts for 7 days.
+
+## What the packages install
+
+Both packages install system-wide under `/usr`:
+
+| Path | Purpose |
+|---|---|
+| `/usr/bin/kwispr`, `/usr/bin/kde-whisper` | CLI and tray launchers (same as the CMake install) |
+| `/usr/lib/kwispr/kde-whisper` | KDE tray/settings binary |
+| `/usr/lib/kwispr/local-stt/` | Rust local STT runtime plus its `libtranscribe`/`libggml*` CPU and Vulkan modules |
+| `/usr/lib/kwispr/start-local-stt` | Service launcher; reads the user's `config.env` at start |
+| `/usr/lib/systemd/user/kwispr-local-stt.service` | Local STT **user** unit, shipped disabled |
+| `/usr/share/kwispr/runtime/` | `kwispr.sh`, Python helpers, `kwispr_meetings/`, model catalog, sounds |
+| `/usr/share/applications`, `metainfo`, `icons` | Desktop entry, AppStream metadata, icon |
+| `/usr/share/kwispr/install.json` | `{"version":"<ver>","method":"pacman"\|"deb","prefix":"/usr"}` |
+
+Runtime dependencies: Qt 6 base, KF6 CoreAddons/DBusAddons/GlobalAccel/
+StatusNotifierItem, the Vulkan loader, Python 3, ffmpeg, curl, jq,
+wl-clipboard, libnotify and the PulseAudio client tools (`libpulse` on Arch,
+`pulseaudio-utils` on Debian). On Debian the shared-library dependencies are
+computed by `dpkg-shlibdeps` from the shipped binaries. A Vulkan driver,
+PipeWire's Pulse server and `ydotool` (auto-paste) are optional/recommended.
+No models are bundled; each user downloads them into
+`~/.local/share/kwispr/models`.
+
+### Per-user setup after a package install
+
+A package manager runs as root and must not touch home directories, so the
+per-user steps `install.sh` performs are left to the user and the app:
+
+| `install.sh` step | Package install |
+|---|---|
+| Config `~/.config/kwispr/config.env` | Created by **Kwispr Settings** on first save (same as a fresh `install.sh`). |
+| Tray autostart | Start **KDE Whisper** from the app menu; enable login start in *System Settings → Autostart* or `cp /usr/share/applications/org.kwispr.KdeWhisper.desktop ~/.config/autostart/`. Nothing is autostarted system-wide. |
+| Local STT unit | Shipped in `/usr/lib/systemd/user`; opt in with `systemctl --user enable --now kwispr-local-stt.service`. Defaults to `127.0.0.1:19650`; choose the local backend and a model in Settings, or `kwispr models download <slug>`. |
+| Global shortcut | Registered by the tray through KGlobalAccel once it runs (or bind `kwispr toggle`). |
+| `ydotool`/uinput setup | Still via `./setup.sh` from a checkout, or your distribution's ydotool package. |
+
+Settings, models and the recording cache are per-user and are not removed
+when the package is uninstalled.
+
+### Package vs. `~/.local` installs
+
+`./install.sh` keeps working unchanged and installs into `~/.local`. Do not
+mix both: `~/.local/bin` and `~/.config/systemd/user` take precedence over the
+package's `/usr` files. To switch to the package, run `./install.sh --uninstall`
+first (it keeps your config and models), then install the package.
+
+## Manual package candidates
+
+[**Manual native package candidates**](../.github/workflows/native-packages.yml)
+is a `workflow_dispatch` workflow that builds and install-tests both packages
+for any full commit SHA and a version such as `1.1.0-rc1`. It only uploads
+workflow artifacts; it never tags or publishes. Candidate versions map to
+`1.1.0rc1` (Arch) and `1.1.0~rc1` (Debian) so they sort before `1.1.0`.
+
+## Continuous integration
+
+[`ci.yml`](../.github/workflows/ci.yml) runs on every PR, on pushes to `main`,
+manually, and as the `checks` stage of a release:
+
+| Job | Runs | Where |
+|---|---|---|
+| `python (shell, installer, meetings, other)` | `python3 -m unittest` in four parallel, disjoint shards ([`python-tests.py`](../scripts/ci/python-tests.py)); the slow installer contract tests get their own shard | ubuntu-24.04 + Python 3.13, ffmpeg, jq |
+| `kde-whisper` | `./kde-whisper/scripts/podman-test.sh` (CMake build + full ctest, offscreen Qt) | Arch container via Podman |
+| `rust-local-stt` | `cargo test --locked` in the `rust-local-stt/Containerfile` builder | Arch container via Podman |
+| `lint` | actionlint for workflows, `bash -n` for shell scripts | ubuntu-24.04 |
+
+Native packages are **not** built on every PR (each takes tens of minutes);
+they run in the release workflow and in the manual candidates workflow.
+
+## Reproducing locally
+
+```bash
+python3 -m unittest tests/test_release_workflow.py        # release scripts
+python3 scripts/ci/python-tests.py --list                 # CI shards
+python3 scripts/ci/python-tests.py shell                  # one shard
+# Needs a clean, committed tree. Uses docker if usable, else podman.
+KWISPR_CONTAINER_ENGINE=podman bash scripts/release/native-packages.sh arch 1.1.0-rc1 /tmp/kwispr-arch
+KWISPR_CONTAINER_ENGINE=podman bash scripts/release/native-packages.sh debian 1.1.0-rc1 /tmp/kwispr-debian
+```
+
+Behind a proxy that listens only on the host's `127.0.0.1`, add
+`KWISPR_CONTAINER_NETWORK=host` so containers can reach it.
