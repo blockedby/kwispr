@@ -35,6 +35,7 @@ public:
     double autopasteDelay = 0.30;
 
     bool sounds = true;
+    bool updateCheck = true;
     QString pulseSource = "default";
 
     bool vadEnabled = false;

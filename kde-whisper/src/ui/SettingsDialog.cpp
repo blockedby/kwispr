@@ -527,6 +527,15 @@ void SettingsDialog::buildUi()
     shortcutForm->addRow(QString(), m_globalShortcutStatusLabel);
     sections->addWidget(shortcutGroup);
 
+    auto *updatesGroup = new QGroupBox(QStringLiteral("Updates"), this);
+    updatesGroup->setObjectName(QStringLiteral("updatesGroup"));
+    auto *updatesForm = new QFormLayout(updatesGroup);
+    m_updateCheck = new QCheckBox(QStringLiteral("Check for updates daily"), updatesGroup);
+    m_updateCheck->setObjectName(QStringLiteral("updateCheck"));
+    m_updateCheck->setToolTip(QStringLiteral("About once a day, ask GitHub whether a newer Kwispr release exists. Nothing is installed without your confirmation."));
+    updatesForm->addRow(QString(), m_updateCheck);
+    sections->addWidget(updatesGroup);
+
     m_vadGroup = new QGroupBox(QStringLiteral("Voice activity detection"), this);
     m_vadGroup->setObjectName(QStringLiteral("vadGroup"));
     auto *vadForm = new QFormLayout(m_vadGroup);
@@ -682,6 +691,7 @@ void SettingsDialog::loadFromSettings(const KwisprSettings &settings)
     m_stopDelayNeedsCorrection = settings.stopDelayMs < 0 || settings.stopDelayMs > 2000;
     m_preserveAudioTailCheck->setChecked(settings.preserveAudioTail);
     m_autopasteCheck->setChecked(settings.autopaste);
+    m_updateCheck->setChecked(settings.updateCheck);
     m_pasteHotkeyCombo->setCurrentText(settings.pasteHotkey);
     m_autopasteDelaySpin->setValue(settings.autopasteDelay);
     m_vadEnabledCheck->setChecked(settings.vadEnabled);
@@ -1247,6 +1257,7 @@ KwisprSettings SettingsDialog::settingsFromWidgets() const
     settings.stopDelayMs = m_stopDelayNeedsCorrection ? -1 : m_stopDelaySpin->value();
     settings.preserveAudioTail = m_preserveAudioTailCheck->isChecked();
     settings.autopaste = m_autopasteCheck->isChecked();
+    settings.updateCheck = m_updateCheck->isChecked();
     settings.pasteHotkey = m_pasteHotkeyCombo->currentText();
     settings.autopasteDelay = m_autopasteDelaySpin->value();
     settings.vadEnabled = m_vadEnabledCheck->isChecked();

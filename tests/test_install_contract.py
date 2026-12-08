@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -621,6 +622,73 @@ class InstallerContractTest(unittest.TestCase):
             if tray_process.poll() is None:
                 tray_process.kill()
                 tray_process.wait(timeout=5)
+
+    def test_source_install_records_update_metadata_and_uninstall_removes_it(self) -> None:
+        result = self.install("--without-local-stt", "--no-autostart")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metadata_path = self.prefix / "share" / "kwispr" / "install.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        self.assertEqual(metadata["method"], "source")
+        self.assertEqual(metadata["prefix"], str(self.prefix))
+        # A git checkout without a VERSION file has no release version to compare.
+        self.assertNotIn("version", metadata)
+        self.assertEqual(metadata["options"], {
+            "with_local_stt": False, "local_stt_autostart": False, "tray_autostart": False,
+            "build_backend": "existing", "keep_build_deps": False, "systemd_actions": False,
+        })
+        self.assertTrue((self.prefix / "share" / "kwispr" / "runtime" / "kwispr-update.py").exists())
+
+        check = subprocess.run(
+            [str(self.prefix / "bin" / "kwispr"), "update", "--check", "--json"],
+            env={**self.env(), "KWISPR_UPDATE_API_BASE": "http://127.0.0.1:9"},
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(check.returncode, 1, check.stderr)
+        self.assertEqual(json.loads(check.stdout)["status"], "error")
+
+        removed = subprocess.run(
+            [str(INSTALLER), "--prefix", str(self.prefix), "--plain", "--yes",
+             "--no-systemd-actions", "--uninstall"],
+            cwd=REPO_ROOT, env=self.env(), text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertFalse(metadata_path.exists())
+
+    def test_release_tree_install_records_version_and_local_stt_options(self) -> None:
+        tree = self.root / "kwispr-9.8.7"
+        shutil.copytree(
+            REPO_ROOT, tree,
+            ignore=shutil.ignore_patterns(".git", "build", "build-*", "target", "__pycache__", "*.pyc"),
+        )
+        (tree / "VERSION").write_text("9.8.7\n", encoding="utf-8")
+        release_dir = self.root / "release"
+        release_dir.mkdir()
+        runtime_binary = release_dir / "kwispr-local-stt"
+        runtime_binary.write_text("#!/bin/sh\n", encoding="utf-8")
+        runtime_binary.chmod(0o755)
+        result = subprocess.run(
+            [str(tree / "install.sh"), "--prefix", str(self.prefix), "--skip-build", "--yes", "--plain",
+             "--no-open-settings", "--no-systemd-actions", "--with-local-stt", "--local-stt-autostart"],
+            cwd=tree, env={**self.env(), "KWISPR_LOCAL_STT_RELEASE_DIR": str(release_dir)},
+            text=True, capture_output=True, timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metadata = json.loads((self.prefix / "share" / "kwispr" / "install.json").read_text(encoding="utf-8"))
+        self.assertEqual(metadata["version"], "9.8.7")
+        self.assertTrue(metadata["options"]["with_local_stt"])
+        self.assertTrue(metadata["options"]["local_stt_autostart"])
+        self.assertTrue(metadata["options"]["tray_autostart"])
+
+    def test_metadata_can_be_skipped_for_package_staging(self) -> None:
+        env = self.env()
+        env["KWISPR_INSTALL_SKIP_METADATA"] = "1"
+        result = subprocess.run(
+            [str(INSTALLER), "--prefix", str(self.prefix), "--skip-build", "--yes", "--plain",
+             "--no-open-settings", "--no-systemd-actions", "--without-local-stt"],
+            cwd=REPO_ROOT, env=env, text=True, capture_output=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.prefix / "share" / "kwispr" / "install.json").exists())
 
 
 if __name__ == "__main__":

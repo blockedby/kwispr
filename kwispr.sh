@@ -564,8 +564,15 @@ cmd_retry() {
   transcribe "$wav"
 }
 
+cmd_update() {
+  # Self-update needs no dictation config; the helper finds install.json itself.
+  command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 is required for kwispr update" >&2; exit 1; }
+  exec python3 "$SCRIPT_DIR/kwispr-update.py" "$@"
+}
+
 case "${1:-toggle}" in
   toggle) cmd_toggle ;;
   retry)  shift; cmd_retry "$@" ;;
-  *)      die "Unknown command: $1. Use: toggle | retry <wav>" ;;
+  update) shift; cmd_update "$@" ;;
+  *)      die "Unknown command: $1. Use: toggle | retry <wav> | update [--check|--yes]" ;;
 esac

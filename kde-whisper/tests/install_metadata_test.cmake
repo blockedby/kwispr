@@ -54,6 +54,7 @@ set(expected_files
     "${DESTDIR}/usr/share/kwispr/runtime/kwispr.sh"
     "${DESTDIR}/usr/share/kwispr/runtime/kwispr-models.py"
     "${DESTDIR}/usr/share/kwispr/runtime/kwispr-files.py"
+    "${DESTDIR}/usr/share/kwispr/runtime/kwispr-update.py"
     "${DESTDIR}/usr/share/kwispr/runtime/models/local-stt-catalog.json"
     "${DESTDIR}/usr/share/kwispr/runtime/sounds/start.wav"
     "${DESTDIR}/usr/share/kwispr/runtime/sounds/stop.wav"

@@ -567,6 +567,42 @@ class KwisprShellContractTest(unittest.TestCase):
             self.assertFalse(wav.with_suffix(".txt").exists())
             self.assertEqual(h.clipboard_text(), "")
 
+    def test_update_dispatches_to_helper_without_loading_dictation_config(self) -> None:
+        with KwisprScriptHarness() as h:
+            # A broken config must not block updates; toggle/retry still validate it.
+            h.write_config(KWISPR_STOP_DELAY_MS="invalid")
+            helper = h.repo / "kwispr-update.py"
+            helper.write_text(
+                "import json, os, sys\n"
+                "open(os.environ['KWISPR_CONTRACT_ROOT'] + '/update-args', 'w').write(json.dumps(sys.argv[1:]))\n"
+                "sys.exit(2)\n"
+            )
+            result = h.run("update", "--check", "--json")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(json.loads((h.root / "update-args").read_text()), ["--check", "--json"])
+
+    def test_update_check_refuses_development_checkout_without_network(self) -> None:
+        from pathlib import Path
+        import shutil
+
+        with KwisprScriptHarness() as h:
+            shutil.copy2(Path(__file__).resolve().parents[1] / "kwispr-update.py", h.repo / "kwispr-update.py")
+            result = h.run(
+                "update", "--check", "--json",
+                env_overrides={
+                    "KWISPR_INSTALL_METADATA": str(h.root / "missing" / "install.json"),
+                    "KWISPR_UPDATE_API_BASE": "http://127.0.0.1:9",
+                },
+            )
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "unsupported")
+
+    def test_unknown_command_mentions_update(self) -> None:
+        with KwisprScriptHarness() as h:
+            result = h.run("bogus")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("update", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

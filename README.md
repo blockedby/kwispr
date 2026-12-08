@@ -96,9 +96,44 @@ KWISPR_AUDIO_FORMAT=wav
 ./kwispr.sh toggle          # start or stop dictation
 ./kwispr.sh retry file.wav  # retry a failed transcription
 ./kwispr-models.py list     # list local models
+kwispr update --check       # is a newer release available?
+kwispr update               # install it (asks first; --yes to skip)
 ```
 
 Recordings and transcripts are stored in `~/.cache/kwispr/` and removed after 30 days.
+
+## Updating
+
+Installs from a release package (Arch `.pkg.tar.zst`, Debian `.deb`) or from a
+release source tarball can update themselves from
+[GitHub Releases](https://github.com/blockedby/kwispr/releases):
+
+```bash
+kwispr update --check   # exit 0: update available, 2: up to date, 3: cannot self-update, 1: error
+kwispr update           # download, verify and install the latest release
+kwispr update --yes     # same, without the confirmation prompt
+```
+
+The KDE tray checks a couple of minutes after start and then about once a day.
+When a newer release exists it shows **Update to vX.Y.Z** at the top of its menu;
+choosing it runs `kwispr update` in a progress window. Turn the automatic
+check off under *Settings → Updates* (`KWISPR_UPDATE_CHECK=0`).
+
+How an update is installed depends on `<prefix>/share/kwispr/install.json`:
+
+- **pacman / deb** packages: the matching package is installed with
+  `pkexec pacman -U` or `pkexec apt-get install`, so you are asked for your password.
+- **source** installs (`./install.sh` from a release tarball): the new tarball is
+  extracted to a temporary directory and its `install.sh` is run with your
+  recorded prefix and options (local STT, autostart, build backend). Settings
+  and models are kept. Add `--allow-package-install` if a native build needs
+  missing Arch packages.
+
+Every download is checked against the release's `SHA256SUMS` and declared size
+before anything is installed. Only strictly newer stable releases are installed —
+never drafts, prereleases, reinstalls or downgrades. A git checkout (no
+`install.json`, or no `VERSION`) is not updated automatically; use `git pull`
+and `./install.sh`.
 
 ## How it works
 

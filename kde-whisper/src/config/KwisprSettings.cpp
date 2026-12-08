@@ -156,6 +156,7 @@ KwisprSettings KwisprSettings::fromEnv(const EnvFile &env)
         settings.autopasteDelay = delay;
     }
     settings.sounds = envEnabled(env.value(QStringLiteral("KWISPR_SOUNDS")), settings.sounds);
+    settings.updateCheck = envEnabled(env.value(QStringLiteral("KWISPR_UPDATE_CHECK")), settings.updateCheck);
     settings.pulseSource = env.value(QStringLiteral("KWISPR_PULSE_SOURCE"), settings.pulseSource);
     const QString vadEnabledKey = env.contains(QStringLiteral("KWISPR_VAD_ENABLED"))
         ? QStringLiteral("KWISPR_VAD_ENABLED")
@@ -261,6 +262,7 @@ void KwisprSettings::writeTo(EnvFile &env) const
     env.setValue("KWISPR_PASTE_HOTKEY", pasteHotkey);
     env.setValue("KWISPR_AUTOPASTE_DELAY", QString::number(autopasteDelay, 'f', 2));
     env.setValue("KWISPR_SOUNDS", sounds ? "1" : "0");
+    env.setValue("KWISPR_UPDATE_CHECK", updateCheck ? "1" : "0");
 
     env.setValue("KWISPR_MODEL_DIR", resolvedModelDir());
     env.setValue("KWISPR_TRANSCRIPTION_PROMPT", transcriptionPrompt.simplified());

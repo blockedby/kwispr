@@ -107,6 +107,7 @@ PREFIX="$(realpath -m "$PREFIX")"
 BIN_DIR="$PREFIX/bin"
 LIB_DIR="$PREFIX/lib/kwispr"
 RUNTIME_ROOT="$PREFIX/share/kwispr/runtime"
+INSTALL_METADATA="$PREFIX/share/kwispr/install.json"
 APPLICATIONS_DIR="$PREFIX/share/applications"
 METAINFO_DIR="$PREFIX/share/metainfo"
 ICON_DIR="$PREFIX/share/icons/hicolor/scalable/apps"
@@ -825,6 +826,50 @@ start_tray_in_graphical_session() {
   fi
 }
 
+# Record what `kwispr update` needs to reproduce this source install from a
+# verified release tarball. Packages write their own /usr/share/kwispr/install.json.
+write_install_metadata() {
+  [[ "${KWISPR_INSTALL_SKIP_METADATA:-0}" != 1 ]] || return 0
+  KWISPR_INSTALL_METADATA_PATH="$INSTALL_METADATA" \
+  KWISPR_INSTALL_VERSION_FILE="$ROOT_DIR/VERSION" \
+  KWISPR_INSTALL_PREFIX_VALUE="$PREFIX" \
+  KWISPR_INSTALL_WITH_LOCAL_STT="$WITH_LOCAL_STT" \
+  KWISPR_INSTALL_LOCAL_STT_AUTOSTART="$LOCAL_STT_AUTOSTART" \
+  KWISPR_INSTALL_TRAY_AUTOSTART="$TRAY_AUTOSTART" \
+  KWISPR_INSTALL_BUILD_BACKEND="$BUILD_BACKEND" \
+  KWISPR_INSTALL_KEEP_BUILD_DEPS="$KEEP_BUILD_DEPS" \
+  KWISPR_INSTALL_SYSTEMD_ACTIONS="$([[ "$NO_SYSTEMD_ACTIONS" == 1 ]] && echo 0 || echo 1)" \
+  python3 <<'PY'
+import json
+import os
+import re
+from pathlib import Path
+
+env = os.environ
+data = {"method": "source", "prefix": env["KWISPR_INSTALL_PREFIX_VALUE"]}
+try:
+    version = Path(env["KWISPR_INSTALL_VERSION_FILE"]).read_text(encoding="utf-8").strip()
+except OSError:
+    version = ""
+if re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+    data["version"] = version
+data["options"] = {
+    "with_local_stt": env["KWISPR_INSTALL_WITH_LOCAL_STT"] == "1",
+    "local_stt_autostart": env["KWISPR_INSTALL_LOCAL_STT_AUTOSTART"] == "1",
+    "tray_autostart": env["KWISPR_INSTALL_TRAY_AUTOSTART"] == "1",
+    "build_backend": env["KWISPR_INSTALL_BUILD_BACKEND"],
+    "keep_build_deps": env["KWISPR_INSTALL_KEEP_BUILD_DEPS"] == "1",
+    "systemd_actions": env["KWISPR_INSTALL_SYSTEMD_ACTIONS"] == "1",
+}
+path = Path(env["KWISPR_INSTALL_METADATA_PATH"])
+path.parent.mkdir(parents=True, exist_ok=True)
+temporary = path.with_name(path.name + ".tmp")
+temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+temporary.chmod(0o644)
+os.replace(temporary, path)
+PY
+}
+
 uninstall_kwispr() {
   banner
   stop_tray_processes
@@ -845,6 +890,8 @@ uninstall_kwispr() {
     ok "Kwispr tray autostart entry removed"
   fi
   rm -rf "$LIB_DIR" "$RUNTIME_ROOT"
+  rm -f "$INSTALL_METADATA"
+  rmdir "$PREFIX/share/kwispr" 2>/dev/null || true
   ok "Kwispr application files removed"
   info "Settings and downloaded models were preserved:"
   printf '  %s\n  %s\n' "$CONFIG_FILE" "$MODEL_DIR"
@@ -923,7 +970,7 @@ mkdir -p "$LIB_DIR" "$RUNTIME_ROOT/models" "$RUNTIME_ROOT/sounds" \
 install -m 0755 "$KDE_BINARY" "$LIB_DIR/kde-whisper"
 install -m 0755 "$ROOT_DIR/kwispr.sh" "$RUNTIME_ROOT/kwispr.sh"
 install -m 0755 "$ROOT_DIR/kwispr-models.py" "$RUNTIME_ROOT/kwispr-models.py"
-install -m 0755 "$ROOT_DIR/kwispr-meetings.py" "$ROOT_DIR/kwispr-meetings-setup.py" "$ROOT_DIR/kwispr-files.py" "$RUNTIME_ROOT/"
+install -m 0755 "$ROOT_DIR/kwispr-meetings.py" "$ROOT_DIR/kwispr-meetings-setup.py" "$ROOT_DIR/kwispr-files.py" "$ROOT_DIR/kwispr-update.py" "$RUNTIME_ROOT/"
 mkdir -p "$RUNTIME_ROOT/kwispr_meetings"
 install -m 0644 "$ROOT_DIR"/kwispr_meetings/*.py "$RUNTIME_ROOT/kwispr_meetings/"
 install -m 0644 "$ROOT_DIR/models/local-stt-catalog.json" "$RUNTIME_ROOT/models/local-stt-catalog.json"
@@ -994,6 +1041,11 @@ command -v update-desktop-database >/dev/null 2>&1 \
 [[ -x "$BIN_DIR/kwispr" ]] || fail "Installed CLI validation failed"
 [[ -x "$BIN_DIR/kde-whisper" ]] || fail "Installed tray validation failed"
 [[ -f "$RUNTIME_ROOT/models/local-stt-catalog.json" ]] || fail "Installed catalog validation failed"
+if command -v python3 >/dev/null 2>&1; then
+  write_install_metadata || fail "Could not write $INSTALL_METADATA"
+else
+  warn "python3 not found; install metadata not written, so 'kwispr update' is unavailable"
+fi
 start_tray_in_graphical_session
 ok "Kwispr installed successfully"
 

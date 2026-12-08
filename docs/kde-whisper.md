@@ -92,6 +92,23 @@ The action calls the same `kwispr.sh toggle` path as the tray menu. Keep this co
 
 Avoid assigning the fallback command to the same sequence while the native tray shortcut is enabled.
 
+## Updates
+
+The tray runs `kwispr.sh update --check --json` about two minutes after start
+and every 24 hours afterwards (disable under *Settings → Updates*, stored as
+`KWISPR_UPDATE_CHECK`). The tray itself never contacts the network: the CLI
+helper `kwispr-update.py` reads `<prefix>/share/kwispr/install.json`, asks the
+GitHub releases API, and reports `available`, `current`, `unsupported` or
+`error`. Development checkouts have no `install.json` and are never checked
+online.
+
+When an update is available the menu shows **Update to vX.Y.Z**. After
+confirmation the tray starts `kwispr.sh update --yes --version X.Y.Z` as a
+detached process and follows its JSON-lines status file in a progress window.
+Because it is detached, a source install that restarts the tray still finishes;
+the updater also sends a desktop notification with the result. See the
+"Updating" section of the main README for the install methods and safety checks.
+
 ## Local STT models
 
 The **Local model** row in KDE Whisper settings shows catalog install state and provides asynchronous **Download** and confirmed **Delete** actions. Downloads report live percentage and compact ETA, then clearly show checksum verification. The same operations are available through the authoritative helper:
