@@ -287,21 +287,98 @@ class KwisprShellContractTest(unittest.TestCase):
             self.assertFalse((h.cache_dir / "last-failed.txt").exists())
 
     def test_transient_failures_retry_up_to_three_attempts_then_record_failure(self) -> None:
-        for code, body in ((503, {"error": "busy"}), (429, {"error": "rate"}), (0, "")):
-            with self.subTest(code=code), KwisprScriptHarness() as h:
+        for response in ((503, {"error": "busy"}), (429, {"error": "rate"}), ("000", "", 7)):
+            with self.subTest(response=response), KwisprScriptHarness() as h:
                 wav = h.make_wav()
                 h.write_config(KWISPR_BACKEND="openai-transcriptions",
                                KWISPR_API_URL="https://api.openai.com/v1/audio/transcriptions",
                                KWISPR_API_KEY="sk-test", KWISPR_AUTOPASTE="0")
-                h.fake_curl_sequence((code, body))
+                h.fake_curl_sequence(response)
                 result = h.run("retry", str(wav))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(len(h.curl_invocations()), 3)
                 self.assertEqual((h.cache_dir / "last-failed.txt").read_text().strip(), str(wav))
 
+    def test_openrouter_transient_retry_resends_original_audio(self) -> None:
+        with KwisprScriptHarness() as h:
+            wav = h.make_wav()
+            h._write_executable("ffmpeg", "#!/usr/bin/env bash\nexit 99\n")
+            h.write_config(KWISPR_BACKEND="openrouter-chat",
+                           KWISPR_API_URL="https://openrouter.ai/api/v1/chat/completions",
+                           KWISPR_AUDIO_FORMAT="wav", KWISPR_AUTOPASTE="0")
+            h.fake_curl_sequence(
+                (429, {"error": {"message": "rate limited"}}),
+                (200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}))
+            result = h.run("retry", str(wav))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            second = json.loads((h.root / "curl_data_binary_call_1.json").read_text())
+            self.assertEqual(second["messages"][0]["content"][1]["input_audio"]["format"], "wav")
+
+    def test_truncated_response_after_200_header_is_retried_not_parsed(self) -> None:
+        with KwisprScriptHarness() as h:
+            wav = h.make_wav()
+            h.write_config(KWISPR_BACKEND="openrouter-chat",
+                           KWISPR_API_URL="https://openrouter.ai/api/v1/chat/completions",
+                           KWISPR_AUTOPASTE="0")
+            h.fake_curl_sequence(
+                (200, '{"choices": [{"message": {"content": "par', 18),
+                (200, {"choices": [{"message": {"content": "complete"}, "finish_reason": "stop"}]}))
+            result = h.run("retry", str(wav))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(h.curl_invocations()), 2)
+            self.assertEqual(h.clipboard_text(), "complete")
+
+    def test_client_timeout_is_not_retried(self) -> None:
+        with KwisprScriptHarness() as h:
+            wav = h.make_wav()
+            h.write_config(KWISPR_BACKEND="openrouter-chat",
+                           KWISPR_API_URL="https://openrouter.ai/api/v1/chat/completions",
+                           KWISPR_AUTOPASTE="0")
+            h.fake_curl_sequence((200, "", 28))
+            result = h.run("retry", str(wav))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(len(h.curl_invocations()), 1)
+            self.assertIn("HTTP 000", result.stderr)
+
+    def test_payload_timeout_without_compression_is_not_resent(self) -> None:
+        timeout_body = {"error": {"message": "Provider returned error", "metadata": {
+            "raw": '{"error":{"message":"Download multimodal file timed out"}}'}}}
+        with KwisprScriptHarness() as h:
+            wav = h.make_wav()
+            h._write_executable("ffmpeg", "#!/usr/bin/env bash\nexit 1\n")
+            h.write_config(KWISPR_BACKEND="openrouter-chat",
+                           KWISPR_API_URL="https://openrouter.ai/api/v1/chat/completions",
+                           KWISPR_AUTOPASTE="0")
+            h.fake_curl_sequence((400, timeout_body))
+            result = h.run("retry", str(wav))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(len(h.curl_invocations()), 1)
+            self.assertEqual((h.cache_dir / "last-failed.txt").read_text().strip(), str(wav))
+
+    def test_max_attempts_setting_disables_retries_and_is_validated(self) -> None:
+        with KwisprScriptHarness() as h:
+            wav = h.make_wav()
+            h.write_config(KWISPR_BACKEND="openai-transcriptions",
+                           KWISPR_API_URL="https://api.openai.com/v1/audio/transcriptions",
+                           KWISPR_API_KEY="sk-test", KWISPR_AUTOPASTE="0",
+                           KWISPR_STT_MAX_ATTEMPTS="1")
+            h.fake_curl_sequence((503, {"error": "busy"}))
+            result = h.run("retry", str(wav))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(len(h.curl_invocations()), 1)
+        for bad in ("0", "6", "x"):
+            with self.subTest(bad=bad), KwisprScriptHarness() as h:
+                wav = h.make_wav()
+                h.write_config(KWISPR_STT_MAX_ATTEMPTS=bad, KWISPR_AUTOPASTE="0")
+                result = h.run("retry", str(wav))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("KWISPR_STT_MAX_ATTEMPTS", result.stderr)
+                self.assertFalse(h.curl_invocations())
+
     def test_non_transient_client_errors_are_not_retried(self) -> None:
-        for code, body in ((400, {"error": {"message": "invalid model"}}), (401, {"error": "auth"})):
-            with self.subTest(code=code), KwisprScriptHarness() as h:
+        for code, body in ((400, {"error": {"message": "invalid model"}}), (401, {"error": "auth"}),
+                           (400, {"error": {"message": "bad", "param": "timeout_seconds"}})):
+            with self.subTest(code=code, body=body), KwisprScriptHarness() as h:
                 wav = h.make_wav()
                 h.write_config(KWISPR_BACKEND="openrouter-chat",
                                KWISPR_API_URL="https://openrouter.ai/api/v1/chat/completions",

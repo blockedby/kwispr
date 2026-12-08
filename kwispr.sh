@@ -120,6 +120,7 @@ load_env() {
   : "${KWISPR_VOCABULARY:=}"
   : "${KWISPR_STOP_DELAY_MS:=0}"
   : "${KWISPR_PRESERVE_AUDIO_TAIL:=0}"
+  : "${KWISPR_STT_MAX_ATTEMPTS:=3}"
 
   # These settings are opt-in; keep the existing request/recording defaults.
   [[ "$KWISPR_STOP_DELAY_MS" =~ ^[0-9]{1,4}$ ]] \
@@ -128,6 +129,8 @@ load_env() {
   KWISPR_STOP_DELAY_MS=$((10#$KWISPR_STOP_DELAY_MS))
   [[ "$KWISPR_PRESERVE_AUDIO_TAIL" == "0" || "$KWISPR_PRESERVE_AUDIO_TAIL" == "1" ]] \
     || die "KWISPR_PRESERVE_AUDIO_TAIL must be 0 or 1"
+  [[ "$KWISPR_STT_MAX_ATTEMPTS" =~ ^[1-5]$ ]] \
+    || die "KWISPR_STT_MAX_ATTEMPTS must be an integer from 1 to 5"
   [[ "$KWISPR_VOCABULARY" != *$'\n'* && "$KWISPR_VOCABULARY" != *$'\r'* ]] \
     || die "KWISPR_VOCABULARY must be a single line of comma-separated terms"
   if [[ "$KWISPR_BACKEND" == "openrouter-chat" ]]; then
@@ -317,9 +320,10 @@ build_openrouter_request() {
     chat_prompt+=$'\nVocabulary (use these spellings only when heard): '
     chat_prompt+="$KWISPR_VOCABULARY"
   fi
+  local tmp_out
   audio_b64="$(mktemp)"
-  base64 -w0 "$audio" > "$audio_b64"
-  jq -n \
+  tmp_out="$(mktemp)"
+  if ! base64 -w0 "$audio" > "$audio_b64" || ! jq -n \
     --arg model "$KWISPR_MODEL" \
     --arg prompt "$chat_prompt" \
     --arg format "$format" \
@@ -329,8 +333,13 @@ build_openrouter_request() {
     '{model:$model,messages:[{role:"user",content:[{type:"text",text:$prompt},{type:"input_audio",input_audio:{data:$audio,format:$format}}]}]}
      + (if $max_tokens == null then {} else {max_tokens:$max_tokens} end)
      + (if $reasoning_effort == "" then {} else {reasoning:{effort:$reasoning_effort}} end)' \
-    > "$out"
+    > "$tmp_out"; then
+    # Keep any previous request intact when a rebuild fails.
+    rm -f "$audio_b64" "$tmp_out"
+    return 1
+  fi
   rm -f "$audio_b64"
+  mv -f "$tmp_out" "$out"
 }
 
 # Speech-quality mono MP3: roughly 5x smaller than 16 kHz PCM WAV.
@@ -342,13 +351,24 @@ compress_audio_mp3() {
     && [[ -s "$dst" ]]
 }
 
-# Network errors, rate limits, server errors and provider-side timeouts
-# (which OpenRouter can surface as 400) are worth another attempt.
-is_retryable_failure() {
+# Upstream providers (e.g. Alibaba behind OpenRouter) report failing to fetch
+# large inline audio as HTTP 400 "Download multimodal file timed out".
+is_provider_payload_timeout() {
   local code="$1" body_file="$2"
+  [[ "$code" == "400" ]] || return 1
+  jq -r '[.error.message?, .error.metadata.raw?] | map(strings) | join("\n")' \
+    "$body_file" 2>/dev/null | grep -qiE 'timed out|timeout'
+}
+
+# Connection failures, rate limits and server errors are worth another
+# attempt. A client-side --max-time expiry (curl exit 28) is not: the request
+# may still be processed and billed upstream, and three 120s waits would keep
+# the toggle lock busy for minutes.
+is_retryable_failure() {
+  local code="$1" curl_rc="$2"
   case "$code" in
-    000|408|429|5??) return 0 ;;
-    400) grep -qiE 'timed? ?out|timeout' "$body_file" 2>/dev/null ;;
+    000) [[ "$curl_rc" != "28" ]] ;;
+    408|429|5??) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -425,7 +445,12 @@ transcribe() {
       ;;
     openrouter-chat)
       request_json="$(mktemp)"
-      build_openrouter_request "$wav" "$KWISPR_AUDIO_FORMAT" "$request_json"
+      if ! build_openrouter_request "$wav" "$KWISPR_AUDIO_FORMAT" "$request_json"; then
+        rm -f "$response" "$request_json"
+        status "❌ Could not build request" 5000
+        status_clear
+        return 1
+      fi
       curl_args+=(
         -H "Content-Type: application/json"
         --data-binary "@$request_json"
@@ -437,25 +462,32 @@ transcribe() {
       ;;
   esac
 
-  # Retry transient failures. Large inline audio can make the upstream
-  # provider (e.g. Alibaba via OpenRouter) fail with HTTP 400 "Download
-  # multimodal file timed out"; resending the same WAV keeps failing, so
-  # OpenRouter retries send a much smaller MP3 when ffmpeg can produce one.
-  local attempt=1 max_attempts=3
+  # Retry transient failures (KWISPR_STT_MAX_ATTEMPTS, 1 disables retries).
+  # Large inline audio can make the upstream provider fail with HTTP 400
+  # "Download multimodal file timed out"; resending the same WAV keeps
+  # failing, so that case is retried only with a much smaller MP3.
+  local attempt=1 max_attempts="$KWISPR_STT_MAX_ATTEMPTS" curl_rc
   while :; do
     : > "$response"
-    http_code="$(curl "${curl_args[@]}" || true)"
-    # On network errors curl reports 000 (or nothing); normalize either way.
-    [[ "$http_code" =~ ^[0-9]{3}$ ]] || http_code="000"
-    [[ "$http_code" == "200" ]] && break
-    (( attempt < max_attempts )) && is_retryable_failure "$http_code" "$response" || break
-    echo "HTTP $http_code (attempt $attempt/$max_attempts): $(cat "$response" 2>/dev/null)" >&2
-    if [[ "$KWISPR_BACKEND" == "openrouter-chat" && -z "$compressed_audio" ]]; then
-      compressed_audio="$(mktemp --suffix=.mp3)"
-      if compress_audio_mp3 "$wav" "$compressed_audio"; then
-        build_openrouter_request "$compressed_audio" mp3 "$request_json"
-      fi
+    curl_rc=0
+    http_code="$(curl "${curl_args[@]}")" || curl_rc=$?
+    # curl can print a 2xx code and still fail mid-body (timeout, dropped
+    # connection); treat any curl failure as a network error.
+    if (( curl_rc != 0 )) || [[ ! "$http_code" =~ ^[0-9]{3}$ ]]; then
+      http_code="000"
     fi
+    [[ "$http_code" == "200" ]] && break
+    (( attempt < max_attempts )) || break
+    if [[ "$KWISPR_BACKEND" == "openrouter-chat" && -z "$compressed_audio" ]] \
+      && is_provider_payload_timeout "$http_code" "$response"; then
+      compressed_audio="$(mktemp --suffix=.mp3)"
+      compress_audio_mp3 "$wav" "$compressed_audio" \
+        && build_openrouter_request "$compressed_audio" mp3 "$request_json" \
+        || break
+    elif ! is_retryable_failure "$http_code" "$curl_rc"; then
+      break
+    fi
+    echo "HTTP $http_code (attempt $attempt/$max_attempts): $(cat "$response" 2>/dev/null)" >&2
     status "⏳ Retrying ($((attempt + 1))/$max_attempts)"
     sleep "$attempt"
     attempt=$((attempt + 1))

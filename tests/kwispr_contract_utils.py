@@ -72,10 +72,11 @@ class KwisprScriptHarness:
         (self.root / "curl_response.json").write_text(body, encoding="utf-8")
         (self.root / "curl_code.txt").write_text(str(http_code), encoding="utf-8")
 
-    def fake_curl_sequence(self, *responses: tuple[int, dict[str, Any] | str]) -> None:
-        """Return responses in order; the last one repeats for later calls."""
-        items = [{"code": code, "body": body if isinstance(body, str) else json.dumps(body)}
-                 for code, body in responses]
+    def fake_curl_sequence(self, *responses: tuple[Any, ...]) -> None:
+        """Return (code, body[, exit_status]) in order; the last one repeats."""
+        items = [{"code": r[0], "body": r[1] if isinstance(r[1], str) else json.dumps(r[1]),
+                  "exit": r[2] if len(r) > 2 else 0}
+                 for r in responses]
         (self.root / "curl_sequence.json").write_text(json.dumps(items), encoding="utf-8")
 
     def environment(self, **overrides: str) -> dict[str, str]:
@@ -195,14 +196,16 @@ seq_path = os.path.join(root, "curl_sequence.json")
 if os.path.exists(seq_path):
     seq = json.load(open(seq_path, encoding="utf-8"))
     item = seq[min(call_index, len(seq) - 1)]
-    body, code = item["body"], str(item["code"])
+    body, code, exit_status = item["body"], str(item["code"]), int(item.get("exit", 0))
 else:
+    exit_status = 0
     body = open(body_path, encoding="utf-8").read() if os.path.exists(body_path) else "{}"
     code = open(code_path, encoding="utf-8").read().strip() if os.path.exists(code_path) else "200"
 if out:
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(body)
 sys.stdout.write(code)
+sys.exit(exit_status)
 ''',
         )
         self._write_executable(
