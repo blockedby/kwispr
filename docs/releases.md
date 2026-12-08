@@ -141,6 +141,12 @@ manually, and as the `checks` stage of a release:
 | `rust-local-stt` | `cargo test --locked` in the `rust-local-stt/Containerfile` builder | Arch container via Podman |
 | `lint` | actionlint for workflows, `bash -n` for shell scripts | ubuntu-24.04 |
 
+On PRs, lint compares the entire tested merge tree against its base. Rust and
+KDE skip unrelated changes; edits to the CI workflow, CI scripts or shared
+model catalog run both. KDE also tracks its documentation and bundled files.
+Pushes to `main`, manual runs and release checks always run both native suites,
+including Vulkan. No PR build cache or package binaries feed release builds.
+
 Native packages are **not** built on every PR (each takes tens of minutes);
 they run in the release workflow and in the manual candidates workflow.
 
