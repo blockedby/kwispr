@@ -37,7 +37,16 @@ jobs:
       - name: Runtime tools used by the tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg jq desktop-file-utils
+          sudo apt-get install -y --no-install-recommends ffmpeg desktop-file-utils
+      - name: jq 1.8.2 (pinned)
+        # jq <= 1.8.1 (Ubuntu 24.04 ships 1.7.1) miscounts multibyte text that
+        # spans its 4 KiB input buffer, which breaks the 4096-character prompt
+        # limit contract test. Install the upstream release binary instead.
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/jq" https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64
+          echo "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f  $RUNNER_TEMP/jq" | sha256sum --check --strict
+          sudo install -m 0755 "$RUNNER_TEMP/jq" /usr/local/bin/jq
+          jq --version
       - name: Run test group
         env:
           GROUP: ${{ matrix.group }}
