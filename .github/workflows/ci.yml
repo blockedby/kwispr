@@ -63,7 +63,22 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: Build and test in the KDE dev container
+        if: github.event_name != 'pull_request' || inputs.ref != ''
         run: ./kde-whisper/scripts/podman-test.sh
+      - uses: docker/setup-buildx-action@v3
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+      - uses: docker/build-push-action@v6
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+        with:
+          context: kde-whisper
+          file: kde-whisper/Containerfile
+          tags: kwispr-kde-dev
+          load: true
+          cache-from: type=gha,scope=kde-builder
+          cache-to: type=gha,scope=kde-builder,mode=max
+      - name: Test with cached KDE builder
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+        run: KWISPR_KDE_PREBUILT_DOCKER=1 ./kde-whisper/scripts/podman-test.sh
   rust:
     needs: lint
     if: needs.lint.outputs.rust != 'skip'
@@ -76,11 +91,30 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: Build the Rust builder image
+        if: github.event_name != 'pull_request' || inputs.ref != ''
         run: podman build -t kwispr-local-stt-builder -f rust-local-stt/Containerfile rust-local-stt
       - name: cargo test
+        if: github.event_name != 'pull_request' || inputs.ref != ''
         run: |
           podman run --rm -v "$PWD":/work:Z -w /work/rust-local-stt \
             kwispr-local-stt-builder cargo test --locked
+      - uses: docker/setup-buildx-action@v3
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+      - name: Prepare PR dependency recipe
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+        run: cat rust-local-stt/Containerfile scripts/ci/rust-deps.containerfile > "$RUNNER_TEMP/Rust.Containerfile"
+      - uses: docker/build-push-action@v6
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+        with:
+          context: rust-local-stt
+          file: ${{ runner.temp }}/Rust.Containerfile
+          tags: kwispr-local-stt-ci
+          load: true
+          cache-from: type=gha,scope=rust-deps
+          cache-to: type=gha,scope=rust-deps,mode=max
+      - name: Test checkout against compiled dependencies
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+        run: docker run --rm -v "$PWD":/work:ro kwispr-local-stt-ci cargo test --locked
   lint:
     outputs:
       rust: ${{ steps.scope.outputs.rust }}

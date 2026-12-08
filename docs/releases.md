@@ -147,6 +147,13 @@ model catalog run both. KDE also tracks its documentation and bundled files.
 Pushes to `main`, manual runs and release checks always run both native suites,
 including Vulkan. No PR build cache or package binaries feed release builds.
 
+PRs use Docker BuildKit's GitHub Actions cache for the Arch builder layers.
+Rust also caches Cargo downloads, compiled dependencies and the full native
+Vulkan/CPU install in a layer keyed by its parent toolchain image, manifests,
+lockfile, vendored sources and CI recipe. The test step mounts the actual
+checkout read-only and always recompiles the application and runs its tests.
+No registry credentials or package write permissions are required.
+
 Native packages are **not** built on every PR (each takes tens of minutes);
 they run in the release workflow and in the manual candidates workflow.
 

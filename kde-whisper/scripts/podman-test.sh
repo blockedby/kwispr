@@ -5,9 +5,14 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd -- "$script_dir/../.." && pwd)
 image=${KWISPR_KDE_DEV_IMAGE:-kwispr-kde-dev}
 
-podman build -t "$image" -f "$repo_root/kde-whisper/Containerfile" "$repo_root"
+engine=podman
+if [[ ${KWISPR_KDE_PREBUILT_DOCKER:-0} == 1 ]]; then
+  engine=docker
+else
+  podman build -t "$image" -f "$repo_root/kde-whisper/Containerfile" "$repo_root"
+fi
 
-podman run --rm \
+"$engine" run --rm \
   -e QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}" \
   -v "$repo_root":/work:Z \
   -w /work \
