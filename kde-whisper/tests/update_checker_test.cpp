@@ -2,9 +2,11 @@
 #include "ui/UpdateDialog.h"
 
 #include <QFile>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
+#include <algorithm>
 
 // Every "update program" here is a local shell script: no test touches the network.
 class UpdateCheckerTest : public QObject
@@ -51,8 +53,10 @@ void UpdateCheckerTest::parsesCheckStatuses()
              UpdateCheckResult::Status::Current);
     QCOMPARE(UpdateCheckResult::fromJson(R"({"status":"unsupported"})").status,
              UpdateCheckResult::Status::Unsupported);
-    QCOMPARE(UpdateCheckResult::fromJson(R"({"status":"unknown","latest":"1.2.0"})").status,
-             UpdateCheckResult::Status::Unsupported);
+    QCOMPARE(UpdateCheckResult::fromJson(R"({"status":"unknown","method":"source","latest":"1.2.0"})").status,
+             UpdateCheckResult::Status::Unknown);
+    QCOMPARE(UpdateCheckResult::fromJson(R"({"status":"unknown","method":"source","latest":"bad"})").status,
+             UpdateCheckResult::Status::Error);
     QCOMPARE(UpdateCheckResult::fromJson(R"({"status":"error","message":"offline"})").status,
              UpdateCheckResult::Status::Error);
     QCOMPARE(UpdateCheckResult::fromJson("not json").status, UpdateCheckResult::Status::Error);
@@ -150,11 +154,22 @@ void UpdateCheckerTest::dialogStreamsProgressAndSuccess()
         "echo '{\"ok\":true,\"message\":\"Kwispr 1.1.0 installed.\",\"version\":\"1.1.0\"}' >> \"$status\"\n");
     const QString statusFile = dir.filePath(QStringLiteral("cache/update-status.jsonl"));
     UpdateDialog dialog(script, QStringLiteral("1.1.0"), statusFile);
+    dialog.setSourceUpdate(true);
+    dialog.setExpectedInstall(QStringLiteral("test-fingerprint"));
     QSignalSpy spy(&dialog, &UpdateDialog::updateFinished);
     QVERIFY(dialog.start());
     QVERIFY(spy.wait(10000));
     QVERIFY(dialog.finished());
     QVERIFY(dialog.succeeded());
+    const auto buttons = dialog.findChildren<QPushButton *>();
+    auto restart = std::find_if(buttons.begin(), buttons.end(), [](const QPushButton *button) {
+        return button->text() == QStringLiteral("Restart Kwispr");
+    });
+    QVERIFY(restart != buttons.end());
+    QVERIFY(!(*restart)->isHidden());
+    QSignalSpy restartSpy(&dialog, &UpdateDialog::restartRequested);
+    (*restart)->click();
+    QCOMPARE(restartSpy.count(), 1);
     QCOMPARE(spy.at(0).at(0).toBool(), true);
     QVERIFY(dialog.logText().contains(QStringLiteral("Downloading kwispr")));
     QVERIFY(dialog.logText().contains(QStringLiteral("pacman output")));
@@ -162,7 +177,8 @@ void UpdateCheckerTest::dialogStreamsProgressAndSuccess()
     QFile recorded(args);
     QVERIFY(recorded.open(QIODevice::ReadOnly));
     QCOMPARE(QString::fromUtf8(recorded.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts),
-             UpdateDialog::updateArguments(QStringLiteral("1.1.0"), statusFile));
+             UpdateDialog::updateArguments(QStringLiteral("1.1.0"), statusFile)
+                 + QStringList({QStringLiteral("--allow-package-install"), QStringLiteral("--expected-install"), QStringLiteral("test-fingerprint")}));
 }
 
 void UpdateCheckerTest::launchCommandUsesOwnSystemdScopeWhenAvailable()

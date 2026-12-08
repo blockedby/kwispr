@@ -21,6 +21,8 @@ SKIP_BUILD=0
 BUILD_BACKEND=""
 KEEP_BUILD_DEPS=0
 ALLOW_PACKAGE_INSTALL=0
+DEFER_RESTART=0
+PRIVILEGE_HELPER=sudo
 NO_SYSTEMD_ACTIONS="${KWISPR_INSTALL_NO_SYSTEMD:-0}"
 RUN_TESTS=0
 UNINSTALL=0
@@ -49,6 +51,8 @@ Options:
   --skip-build               Alias for --build-backend existing
   --keep-build-deps          Keep native Arch build dependencies
   --allow-package-install    Authorize pacman in noninteractive mode
+  --graphical-auth           Use pkexec instead of sudo for pacman
+  --defer-restart            Keep the running tray and local STT state unchanged
   --test                     Run developer tests after building
   --yes                      Accept recommended defaults; no prompts
   --plain                    Disable Gum and ANSI decoration
@@ -81,6 +85,8 @@ while (($#)); do
     --skip-build) SKIP_BUILD=1; shift ;;
     --keep-build-deps) KEEP_BUILD_DEPS=1; shift ;;
     --allow-package-install) ALLOW_PACKAGE_INSTALL=1; shift ;;
+    --graphical-auth) PRIVILEGE_HELPER=pkexec; shift ;;
+    --defer-restart) DEFER_RESTART=1; shift ;;
     --test) RUN_TESTS=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
     --plain) PLAIN=1; shift ;;
@@ -196,7 +202,7 @@ run_step() {
 }
 
 PACMAN_BIN="${KWISPR_PACMAN_BIN:-pacman}"
-SUDO_BIN="${KWISPR_SUDO_BIN:-sudo}"
+SUDO_BIN="${KWISPR_SUDO_BIN:-$PRIVILEGE_HELPER}"
 ARCH_STATE_DIR=""
 ARCH_BUILD_REFERENCE=""
 ARCH_BUILD_PACKAGE_FILE=""
@@ -399,9 +405,9 @@ prepare_native_arch_packages() {
     PACMAN_ROOT_COMMAND=("$PACMAN_BIN")
     info "Privilege escalation: not needed (already running as root)"
   else
-    command -v "$SUDO_BIN" >/dev/null 2>&1 || fail "sudo is required to install missing Arch packages"
+    command -v "$SUDO_BIN" >/dev/null 2>&1 || fail "$SUDO_BIN is required; run kwispr update in a terminal"
     PACMAN_ROOT_COMMAND=("$SUDO_BIN" "$PACMAN_BIN")
-    info "Privilege escalation: sudo will be used for pacman"
+    info "Privilege escalation: $SUDO_BIN will be used for pacman"
   fi
 
   if [[ "$ASSUME_YES" == 1 && "$ALLOW_PACKAGE_INSTALL" != 1 ]]; then
@@ -963,7 +969,7 @@ if [[ "$WITH_LOCAL_STT" == 1 ]]; then
     || fail "Local STT binary not found: $LOCAL_STT_RELEASE_DIR/kwispr-local-stt"
 fi
 
-stop_tray_processes
+[[ "$DEFER_RESTART" == 1 ]] || stop_tray_processes
 info "Installing application files"
 mkdir -p "$LIB_DIR" "$RUNTIME_ROOT/models" "$RUNTIME_ROOT/sounds" \
   "$APPLICATIONS_DIR" "$METAINFO_DIR" "$ICON_DIR" "$CONFIG_DIR" "$MODEL_DIR"
@@ -1018,7 +1024,9 @@ if [[ "$WITH_LOCAL_STT" == 1 ]]; then
   shopt -u nullglob
   write_local_stt_service
   systemctl_user daemon-reload
-  if [[ "$LOCAL_STT_AUTOSTART" == 1 ]]; then
+  if [[ "$DEFER_RESTART" == 1 ]]; then
+    info "Preserving local STT service state until tray restart"
+  elif [[ "$LOCAL_STT_AUTOSTART" == 1 ]]; then
     systemctl_user enable --now kwispr-local-stt.service
     ok "Local STT enabled for login"
   else
@@ -1027,6 +1035,7 @@ if [[ "$WITH_LOCAL_STT" == 1 ]]; then
   fi
 else
   if [[ -f "$SYSTEMD_USER_DIR/kwispr-local-stt.service" || -d "$RUNTIME_ROOT/rust-local-stt" ]]; then
+    [[ "${KWISPR_UPDATE_PRESERVE_STT:-0}" != 1 ]] || fail "Update would remove an existing local STT installation; check the install options"
     systemctl_user disable --now kwispr-local-stt.service >/dev/null 2>&1 || true
     rm -f "$SYSTEMD_USER_DIR/kwispr-local-stt.service" "$RUNTIME_ROOT/start-local-stt.sh"
     rm -rf "$RUNTIME_ROOT/rust-local-stt"
@@ -1046,7 +1055,7 @@ if command -v python3 >/dev/null 2>&1; then
 else
   warn "python3 not found; install metadata not written, so 'kwispr update' is unavailable"
 fi
-start_tray_in_graphical_session
+[[ "$DEFER_RESTART" == 1 ]] || start_tray_in_graphical_session
 ok "Kwispr installed successfully"
 
 printf '\n'

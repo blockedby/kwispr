@@ -109,7 +109,7 @@ release source tarball can update themselves from
 [GitHub Releases](https://github.com/blockedby/kwispr/releases):
 
 ```bash
-kwispr update --check   # exit 0: update available, 2: up to date, 3: cannot self-update, 1: error
+kwispr update --check   # 0: available, 1: error, 2: up to date, 3: unsupported, 4: source version unknown
 kwispr update           # download, verify and install the latest release
 kwispr update --yes     # same, without the confirmation prompt
 ```
@@ -130,10 +130,19 @@ How an update is installed depends on `<prefix>/share/kwispr/install.json`:
   missing Arch packages.
 
 Every download is checked against the release's `SHA256SUMS` and declared size
-before anything is installed. Only strictly newer stable releases are installed —
-never drafts, prereleases, reinstalls or downgrades. A git checkout (no
-`install.json`, or no `VERSION`) is not updated automatically; use `git pull`
-and `./install.sh`.
+before anything is installed. A known version is replaced only by a newer stable release.
+For source installs with no recorded version, confirm the move to the latest stable release
+in the CLI or tray (`--yes` explicitly skips confirmation). Without `install.json`, the
+updater infers the prefix, local STT installation, unit enablement and tray autostart
+from the installed layout. It shows those choices and uses automatic build selection.
+Ambiguous layouts require running `./install.sh --prefix PREFIX` once with your choices.
+For an older installation that predates the `update` command itself, copy this checkout's
+`kwispr-update.py` into `PREFIX/share/kwispr/runtime/` and run that copy with `python3`.
+A development checkout itself is not a self-update target.
+
+`KWISPR_UPDATE_API_BASE` and `KWISPR_UPDATE_DOWNLOAD_BASE` are local test overrides:
+only HTTP(S) URLs at `localhost`, `127.0.0.1` or `[::1]` are accepted. Other origins
+are ignored with a warning; the updater uses GitHub instead.
 
 ## How it works
 

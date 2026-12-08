@@ -10,12 +10,13 @@ class QTimer;
 
 struct UpdateCheckResult
 {
-    enum class Status { Available, Current, Unsupported, Error };
+    enum class Status { Available, Unknown, Current, Unsupported, Error };
 
     Status status = Status::Error;
     QString installedVersion;
     QString latestVersion;
     QString method;
+    QString fingerprint;
     QString message;
 
     // Parses `kwispr update --check --json` output.

@@ -30,12 +30,15 @@ public:
                                      const QString &statusFile, const QString &systemdRun);
 
     bool start();
+    void setSourceUpdate(bool source) { m_sourceUpdate = source; }
+    void setExpectedInstall(const QString &value) { m_expectedInstall = value; }
     bool finished() const;
     bool succeeded() const;
     QString logText() const;
     QString statusText() const;
 
 signals:
+    void restartRequested();
     void updateFinished(bool ok, const QString &message);
 
 private:
@@ -53,6 +56,9 @@ private:
     int m_idlePolls = 0;
     bool m_finished = false;
     bool m_ok = false;
+    bool m_sourceUpdate = false;
+    QString m_expectedInstall;
+    QPushButton *m_restartButton = nullptr;
     QLabel *m_statusLabel = nullptr;
     QProgressBar *m_progress = nullptr;
     QPlainTextEdit *m_log = nullptr;

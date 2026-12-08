@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QUrl>
 
@@ -103,7 +104,10 @@ void TrayApp::handleUpdateCheck(const UpdateCheckResult &result)
     if (m_updateDialog && !m_updateDialog->finished()) {
         return;
     }
-    if (result.status == UpdateCheckResult::Status::Available) {
+    if (result.status == UpdateCheckResult::Status::Available || result.status == UpdateCheckResult::Status::Unknown) {
+        m_updateDetails = result.message;
+        m_updateFingerprint = result.fingerprint;
+        m_sourceUpdate = result.method == QLatin1String("source");
         m_controller->setAvailableUpdate(result.latestVersion);
         if (m_notifiedUpdate != result.latestVersion) {
             m_notifiedUpdate = result.latestVersion;
@@ -133,9 +137,9 @@ void TrayApp::installUpdate()
     }
     const auto answer = QMessageBox::question(
         nullptr, QStringLiteral("Update Kwispr"),
-        QStringLiteral("Download and install Kwispr v%1?\n\nThe release is verified against its published "
+        QStringLiteral("%2\n\nDownload and install Kwispr v%1?\n\nThe release is verified against its published "
                        "SHA256SUMS before anything is installed. You may be asked for your password.")
-            .arg(version));
+            .arg(version, m_updateDetails));
     if (answer != QMessageBox::Yes) {
         return;
     }
@@ -148,9 +152,40 @@ void TrayApp::installUpdate()
     m_updateDialog = new UpdateDialog(m_repoRoot + QStringLiteral("/kwispr.sh"), version,
                                       m_cacheDir + QStringLiteral("/update-status.jsonl"), systemdRun);
     m_updateDialog->setAttribute(Qt::WA_DeleteOnClose, false);
+    m_updateDialog->setSourceUpdate(m_sourceUpdate);
+    m_updateDialog->setExpectedInstall(m_updateFingerprint);
+    QString executable = QApplication::applicationFilePath();
+    const QString deletedSuffix = QStringLiteral(" (deleted)");
+    if (executable.endsWith(deletedSuffix)) {
+        executable.chop(deletedSuffix.size());
+    }
+    connect(m_updateDialog, &UpdateDialog::restartRequested, this, [this, executable, systemdRun]() {
+        if (m_meetingDialog && (m_meetingDialog->recordingActive() || m_meetingDialog->audioFilesPending())) {
+            QMessageBox::information(m_updateDialog, tr("Kwispr is busy"), tr("Finish recording or transcribing before restarting Kwispr."));
+            return;
+        }
+        const QStringList helper{QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral(
+            "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; "
+            "pid=$(systemctl --user show -p MainPID --value kwispr-local-stt.service 2>/dev/null); "
+            "case $(readlink /proc/$pid/exe) in */kwispr-local-stt' (deleted)') "
+            "systemctl --user try-restart kwispr-local-stt.service;; esac; exec \"$2\""),
+            QStringLiteral("kwispr-restart"), QString::number(QApplication::applicationPid()), executable};
+        bool started;
+        if (!systemdRun.isEmpty()) {
+            started = QProcess::execute(systemdRun, QStringList{QStringLiteral("--user"), QStringLiteral("--collect"),
+                QStringLiteral("--service-type=exec"), QStringLiteral("--expand-environment=no"),
+                QStringLiteral("--setenv=KWISPR_RUNTIME_ROOT=") + m_repoRoot,
+                QStringLiteral("--")} + helper) == 0;
+        } else {
+            started = QProcess::startDetached(helper.first(), helper.mid(1));
+        }
+        if (started) QApplication::quit();
+        else QMessageBox::warning(m_updateDialog, tr("Restart failed"), tr("Quit Kwispr and start it again manually."));
+    });
     connect(m_updateDialog, &UpdateDialog::updateFinished, this, [this](bool ok, const QString &message) {
         if (ok) {
             m_controller->setAvailableUpdate(QString());
+            m_updateDialog->show();
         }
         m_notifier->showMessage(ok ? QStringLiteral("Kwispr updated") : QStringLiteral("Kwispr update failed"),
                                 message,

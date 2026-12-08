@@ -65,6 +65,9 @@ UpdateDialog::UpdateDialog(QString program, QString version, QString statusFile,
     layout->addWidget(m_log);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     m_closeButton = buttons->button(QDialogButtonBox::Close);
+    m_restartButton = buttons->addButton(tr("Restart Kwispr"), QDialogButtonBox::ActionRole);
+    m_restartButton->hide();
+    connect(m_restartButton, &QPushButton::clicked, this, &UpdateDialog::restartRequested);
     m_closeButton->setText(tr("Hide"));
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::hide);
     layout->addWidget(buttons);
@@ -97,6 +100,12 @@ bool UpdateDialog::start()
     QFile::remove(m_statusFile);
     QProcess process;
     QStringList command = launchCommand(m_program, m_version, m_statusFile, m_systemdRun);
+    if (m_sourceUpdate) {
+        command << QStringLiteral("--allow-package-install");
+    }
+    if (!m_expectedInstall.isEmpty()) {
+        command << QStringLiteral("--expected-install") << m_expectedInstall;
+    }
     process.setProgram(command.takeFirst());
     process.setArguments(command);
     process.setStandardInputFile(QProcess::nullDevice());
@@ -192,5 +201,6 @@ void UpdateDialog::complete(bool ok, const QString &message)
     m_statusLabel->setText(message);
     m_log->appendPlainText(message);
     m_closeButton->setText(tr("Close"));
+    m_restartButton->setVisible(ok);
     emit updateFinished(ok, message);
 }

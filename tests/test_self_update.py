@@ -132,6 +132,9 @@ class SelfUpdateTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        config = mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root / 'config'))
+        config.start()
+        self.addCleanup(config.stop)
         self.work = self.root / "work"
         self.work.mkdir()
         self.metadata = self.root / "share" / "kwispr" / "install.json"
@@ -219,6 +222,49 @@ class ReleaseParsingTest(unittest.TestCase):
 
 
 class CheckTest(SelfUpdateTestCase):
+    def test_unknown_exit_depends_on_method(self):
+        self.github.publish('1.3.0', {'notes.txt': b'x'})
+        for method, expected in [('source', (4, 'unknown')), ('deb', (3, 'unsupported'))]:
+            self.write_metadata(method, None)
+            code, result = self.run_check()
+            self.assertEqual((code, result['status']), expected)
+
+    def test_legacy_options(self):
+        runtime = self.root / 'share/kwispr/runtime'
+        runtime.mkdir(parents=True)
+        wrapper = self.root / 'bin/kwispr'
+        wrapper.parent.mkdir()
+        wrapper.touch(mode=0o755)
+        config = self.root / 'config'
+        path = runtime.parent / 'install.json'
+        with mock.patch.object(updater, '__file__', str(runtime / 'kwispr-update.py')), mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(config)):
+            self.assertFalse(updater.load_installation(path).options['with_local_stt'])
+            unit = config / 'systemd/user/kwispr-local-stt.service'
+            unit.parent.mkdir(parents=True)
+            unit.write_text(f'ExecStart="{runtime}/start-local-stt.sh"\n')
+            with self.assertRaises(updater.Unsupported):
+                updater.load_installation(path)
+            binary = runtime / 'rust-local-stt/target/release/kwispr-local-stt'
+            binary.parent.mkdir(parents=True)
+            binary.touch(mode=0o755)
+            desktop = config / 'autostart/org.kwispr.KdeWhisper.desktop'
+            desktop.parent.mkdir()
+            desktop.write_text(f'Exec="{self.root}/bin/kde-whisper"\n')
+            for state, code in [('enabled', 0), ('disabled', 1)]:
+                with mock.patch.object(updater.subprocess, 'run', return_value=mock.Mock(stdout=state, returncode=code)):
+                    result = updater.load_installation(path)
+                    self.assertTrue(result.inferred)
+                    self.assertEqual(result.prefix, str(self.root))
+                    self.assertEqual(result.options, dict(with_local_stt=True, local_stt_autostart=not code, tray_autostart=True))
+
+    def test_override_origins(self):
+        for value in ('https://localhost:8443', 'http://127.0.0.1', 'http://[::1]:8000/test'):
+            with mock.patch.dict(os.environ, KWISPR_UPDATE_API_BASE=value):
+                self.assertEqual(updater.GitHubClient().api_base, value)
+        for value in ('https://localhost.example', 'https://localhost@evil.example', 'file://localhost/foo', 'http://[::1]:99999'):
+            with mock.patch.dict(os.environ, KWISPR_UPDATE_DOWNLOAD_BASE=value):
+                self.assertEqual(updater.GitHubClient().download_base, updater.DEFAULT_DOWNLOAD_BASE)
+
     def run_check(self) -> tuple[int, dict]:
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"KWISPR_INSTALL_METADATA": str(self.metadata)}), redirect_stdout(out):
@@ -331,11 +377,16 @@ class PackageInstallTest(SelfUpdateTestCase):
         with self.assertRaisesRegex(updater.UpdateError, "latest release is now 1.2.0"):
             self.install(RecordingRunner(self.metadata, "1.2.0"), want=updater.Version.parse("1.1.0"))
 
-    def test_unknown_installed_version_is_not_updated(self) -> None:
+    def test_unknown_source_requires_cli_confirmation_or_yes(self) -> None:
         self.write_metadata("source", None)
         self.github.publish("1.3.0", {"kwispr-1.3.0.tar.gz": source_tarball("1.3.0")})
-        with self.assertRaises(updater.Unsupported):
-            self.install(RecordingRunner(self.metadata, "1.3.0"))
+        runner = RecordingRunner(self.metadata, '1.3.0')
+        confirm = mock.Mock(return_value=False)
+        with self.assertRaisesRegex(updater.UpdateError, 'cancelled'):
+            self.install(runner, confirm=confirm)
+        self.assertIn('installed version unknown', confirm.call_args.args[0])
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(str(self.install(runner)), '1.3.0')
 
     def test_missing_asset_for_method_is_reported(self) -> None:
         self.write_metadata("deb", "1.2.0")
@@ -375,6 +426,28 @@ class PackageInstallTest(SelfUpdateTestCase):
 
 
 class SourceInstallTest(SelfUpdateTestCase):
+    def test_graphical_authorization_or_terminal_fallback(self):
+        self.write_metadata('source', options={'build_backend': 'host'})
+        archive = source_tarball('1.3.0', extra={'kwispr-1.3.0/install.sh': b'# accepts --graphical-auth\n'})
+        self.github.publish('1.3.0', {'kwispr-1.3.0.tar.gz': archive})
+        runner = RecordingRunner(self.metadata, '1.3.0')
+        with mock.patch.object(sys.stdin, 'isatty', return_value=False), mock.patch.dict(os.environ, DISPLAY=':1'):
+            with mock.patch.object(updater.shutil, 'which', side_effect=lambda name: name if name == 'pacman' else None):
+                with self.assertRaisesRegex(updater.UpdateError, 'in a terminal'):
+                    self.install(runner, allow_package_install=True)
+            with mock.patch.object(updater.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name):
+                self.install(runner, allow_package_install=True)
+        self.assertIn('--graphical-auth', runner.calls[0]['command'])
+
+    def test_refuses_stale_options_that_would_remove_service(self):
+        self.write_metadata('source', options={'with_local_stt': False})
+        unit = updater.config_home() / 'systemd/user/kwispr-local-stt.service'
+        unit.parent.mkdir(parents=True)
+        unit.touch()
+        with self.assertRaisesRegex(updater.Unsupported, 'existing local STT'):
+            self.install(RecordingRunner(self.metadata, '1.3.0'))
+        self.assertEqual(self.github.requests, [])
+
     def test_source_install_runs_verified_installer_with_recorded_options(self) -> None:
         self.write_metadata("source", "1.2.0", options={
             "with_local_stt": True, "local_stt_autostart": False, "tray_autostart": False,

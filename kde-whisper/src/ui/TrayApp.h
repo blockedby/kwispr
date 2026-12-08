@@ -58,4 +58,7 @@ private:
     UpdateChecker *m_updateChecker = nullptr;
     QPointer<UpdateDialog> m_updateDialog;
     QString m_notifiedUpdate;
+    QString m_updateDetails;
+    QString m_updateFingerprint;
+    bool m_sourceUpdate = false;
 };

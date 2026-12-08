@@ -8,7 +8,7 @@ Usage (normally through ``kwispr.sh update``):
                      [--status-file PATH]
 
 ``--check`` exit codes: 0 a newer release is available, 2 already up to date,
-3 this installation cannot be updated automatically, 1 error.
+3 this installation cannot be updated automatically, 4 source version unknown, 1 error.
 
 Safety properties:
 - only stable releases (tag ``vX.Y.Z``; drafts/prereleases refused);
@@ -59,6 +59,7 @@ EXIT_AVAILABLE = 0
 EXIT_ERROR = 1
 EXIT_CURRENT = 2
 EXIT_UNSUPPORTED = 3
+EXIT_UNKNOWN = 4
 
 METHODS = ("pacman", "deb", "source")
 BUILD_BACKENDS = ("auto", "host", "podman")
@@ -120,6 +121,64 @@ class Installation:
     prefix: str
     options: dict = field(default_factory=dict)
     path: Path | None = None
+    inferred: bool = False
+
+    def description(self) -> str:
+        if not self.inferred:
+            return self.method
+        flags = ', '.join(f"{key}={'on' if value else 'off'}" for key, value in self.options.items())
+        return f"Inferred source install: prefix={self.prefix}, {flags}, build backend=auto"
+
+    def fingerprint(self) -> str:
+        state = [self.method, str(self.version), self.prefix, self.options, self.inferred]
+        return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+
+def config_home() -> Path:
+    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+
+
+def infer_source(path: Path) -> Installation:
+    runtime = Path(__file__).resolve().parent
+    if runtime.parts[-3:] != ('share', 'kwispr', 'runtime') or path != runtime.parent / 'install.json':
+        raise Unsupported('No install metadata found; update the development checkout with git and ./install.sh.')
+    prefix = runtime.parents[2]
+    failure = Unsupported(f'Cannot safely infer source install options; run ./install.sh --prefix "{prefix}" once.')
+    wrapper = prefix / 'bin/kwispr'
+    if not wrapper.is_file() or not os.access(wrapper, os.X_OK):
+        raise failure
+    binary = runtime / 'rust-local-stt/target/release/kwispr-local-stt'
+    unit = config_home() / 'systemd/user/kwispr-local-stt.service'
+    desktop = config_home() / 'autostart/org.kwispr.KdeWhisper.desktop'
+    local = binary.is_file() and os.access(binary, os.X_OK)
+    if (local != os.path.lexists(unit) or local != os.path.lexists(runtime / 'rust-local-stt')
+            or (os.path.lexists(desktop) and not desktop.is_file())):
+        raise failure
+    enabled = False
+    try:
+        if desktop.is_file():
+            lines = desktop.read_text().splitlines()
+            if (f'Exec="{prefix}/bin/kde-whisper"' not in lines or 'Hidden=true' in lines
+                    or desktop.is_symlink()):
+                raise failure
+        if local and f'ExecStart="{runtime}/start-local-stt.sh"' not in unit.read_text().splitlines():
+            raise failure
+    except (OSError, UnicodeError):
+        raise failure from None
+    if local:
+        if not unit.is_file() or unit.is_symlink():
+            raise failure
+        try:
+            result = subprocess.run(['systemctl', '--user', 'is-enabled', unit.name], capture_output=True,
+                                    text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            raise failure from None
+        state = result.stdout.strip()
+        if (state, result.returncode) not in [('enabled', 0), ('disabled', 1)]:
+            raise failure
+        enabled = state == 'enabled'
+    return Installation('source', None, str(prefix), dict(with_local_stt=local, local_stt_autostart=enabled,
+                        tray_autostart=desktop.is_file()), path, inferred=True)
 
 
 def default_metadata_path() -> Path:
@@ -134,10 +193,7 @@ def load_installation(path: Path) -> Installation:
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
-        raise Unsupported(
-            "No install metadata found; this looks like a development checkout or a manual "
-            "install. Update it with git and ./install.sh, or install a release package."
-        ) from None
+        return infer_source(path)
     except OSError as exc:
         raise UpdateError(f"cannot read {path}: {exc.strerror}") from None
     if len(raw) > 64 << 10:
@@ -208,6 +264,19 @@ def _default_opener() -> Opener:
     return lambda request, timeout: opener.open(request, timeout=timeout)
 
 
+def loopback_base(variable: str, default: str) -> str:
+    value = os.environ.get(variable, '')
+    if value:
+        if re.fullmatch(r'https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9/._~-]*)?', value, re.I):
+            try:
+                urllib.parse.urlsplit(value).port
+                return value
+            except ValueError:
+                pass
+        print(f'Ignoring {variable}: expected a loopback HTTP(S) URL', file=sys.stderr)
+    return default
+
+
 class GitHubClient:
     def __init__(
         self,
@@ -216,9 +285,9 @@ class GitHubClient:
         opener: Opener | None = None,
         idle_timeout: float = IDLE_TIMEOUT,
     ) -> None:
-        self.api_base = (api_base or os.environ.get("KWISPR_UPDATE_API_BASE") or DEFAULT_API_BASE).rstrip("/")
+        self.api_base = (api_base or loopback_base("KWISPR_UPDATE_API_BASE", DEFAULT_API_BASE)).rstrip("/")
         self.download_base = (
-            download_base or os.environ.get("KWISPR_UPDATE_DOWNLOAD_BASE") or DEFAULT_DOWNLOAD_BASE
+            download_base or loopback_base("KWISPR_UPDATE_DOWNLOAD_BASE", DEFAULT_DOWNLOAD_BASE)
         ).rstrip("/")
         self.opener = opener or _default_opener()
         self.idle_timeout = idle_timeout
@@ -589,6 +658,7 @@ def install(
     *,
     want: Version | None = None,
     allow_package_install: bool = False,
+    expected_install: str | None = None,
     confirm: Callable[[str], bool] | None = None,
     runner: Runner = _default_runner,
     work_root: Path | None = None,
@@ -598,23 +668,28 @@ def install(
         as_root = os.geteuid() == 0
     reporter.phase("checking", "Checking the latest Kwispr release…")
     installation = load_installation(metadata_path)
+    if expected_install and installation.fingerprint() != expected_install:
+        raise UpdateError('Install settings changed since confirmation; check again')
     if installation.method == "source" and as_root:
         raise UpdateError("run the update as the user who installed Kwispr, not as root")
+    if (installation.method == 'source' and installation.options.get('with_local_stt') is not True
+            and os.path.lexists(config_home() / 'systemd/user/kwispr-local-stt.service')):
+        raise Unsupported('Install options would remove the existing local STT service; reconcile them before updating.')
     release = client.latest()
     target = release.version
     if want is not None and want != target:
         raise UpdateError(f"the latest release is now {target}, not {want}; check again")
-    if installation.version is None:
+    if installation.version is None and installation.method != 'source':
         raise Unsupported(
             f"The installed Kwispr version is unknown, so v{target} cannot be confirmed as newer. "
             "Reinstall from a release to enable automatic updates."
         )
-    if target <= installation.version:
+    if installation.version is not None and target <= installation.version:
         raise UpdateError(f"Kwispr {installation.version} is up to date (latest release is {target})")
     name = asset_name(installation.method, target)
     if name not in release.assets:
         raise UpdateError(f"release {release.tag} has no {installation.method} asset ({name})")
-    if confirm is not None and not confirm(f"Update Kwispr {installation.version} → {target} ({installation.method})?"):
+    if confirm is not None and not confirm(f"Update Kwispr {installation.version or 'installed version unknown'} → {target}?\n{installation.description()}"):
         raise UpdateError("update cancelled")
 
     work_root = work_root or Path(tempfile.gettempdir())
@@ -640,6 +715,16 @@ def install(
                        *source_install_args(installation, allow_package_install)]
             cwd = source_root
             env = {k: v for k, v in os.environ.items() if k not in INSTALLER_ENV_BLOCKLIST}
+            env['KWISPR_UPDATE_PRESERVE_STT'] = '1'
+            if reporter.status_file:
+                command.append('--defer-restart')
+            if allow_package_install and shutil.which('pacman') and not sys.stdin.isatty():
+                if not (shutil.which('pkexec') and (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY'))):
+                    raise UpdateError('Graphical authorization unavailable; run `kwispr update` in a terminal')
+                command.append('--graphical-auth')
+            for flag in ('--defer-restart', '--graphical-auth'):
+                if flag in command and flag not in (source_root / 'install.sh').read_text():
+                    raise UpdateError('Release lacks tray installation support; run `kwispr update` in a terminal')
         else:
             command = package_install_command(installation.method, asset_path.resolve(), as_root)
             if not as_root and shutil.which("pkexec") is None:
@@ -649,7 +734,7 @@ def install(
 
         # The download can take minutes; never downgrade a concurrent upgrade.
         current = load_installation(metadata_path)
-        if current.method != installation.method or current.version != installation.version:
+        if current != installation:
             raise UpdateError("the installed Kwispr changed during the download; check again")
 
         reporter.phase("installing", f"Installing Kwispr {target}…")
@@ -660,7 +745,9 @@ def install(
         if installation.method != "source" and not as_root and status in (126, 127):
             raise UpdateError("permission to install the update was not granted")
         if status != 0:
-            raise UpdateError(f"the installer failed with exit status {status}; Kwispr {installation.version} is still installed")
+            if '--graphical-auth' in command:
+                raise UpdateError(f'Graphical installation failed ({status}); run `kwispr update` in a terminal')
+            raise UpdateError(f"the installer failed with exit status {status}; Kwispr {installation.version or 'unknown'} is still installed")
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
@@ -688,13 +775,14 @@ def _interactive_confirm(prompt: str) -> bool:
 
 def main(argv: Iterable[str] | None = None, client: GitHubClient | None = None) -> int:
     parser = argparse.ArgumentParser(prog="kwispr update", description="Check for or install a newer Kwispr release.")
-    parser.add_argument("--check", action="store_true", help="only check; exit 0 if an update is available, 2 if up to date")
+    parser.add_argument("--check", action="store_true", help="0 available, 1 error, 2 up to date, 3 unsupported, 4 source version unknown")
     parser.add_argument("--json", action="store_true", help="with --check, print one JSON object")
     parser.add_argument("--yes", "-y", action="store_true", help="install without asking")
     parser.add_argument("--version", dest="want", metavar="X.Y.Z", help="install only if this is the latest release")
     parser.add_argument("--allow-package-install", action="store_true",
                         help="source installs: let install.sh install missing Arch build packages")
     parser.add_argument("--status-file", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--expected-install", help=argparse.SUPPRESS)
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     metadata_path = default_metadata_path()
@@ -707,10 +795,12 @@ def main(argv: Iterable[str] | None = None, client: GitHubClient | None = None) 
             outcome = check(metadata_path, client)
             inst = outcome.installation
             result.update(method=inst.method, installed=str(inst.version) if inst.version else None,
-                          latest=str(outcome.release.version))
+                          latest=str(outcome.release.version), fingerprint=inst.fingerprint())
             if inst.version is None:
-                result["status"], code = "unknown", EXIT_UNSUPPORTED
+                result["status"], code = ("unknown", EXIT_UNKNOWN) if inst.method == 'source' else ("unsupported", EXIT_UNSUPPORTED)
                 message = f"Installed version unknown; latest release is {outcome.release.version}"
+                if inst.inferred:
+                    message += '\n' + inst.description()
             elif outcome.available:
                 result["status"], code = "available", EXIT_AVAILABLE
                 message = f"Update available: {inst.version} → {outcome.release.version}"
@@ -743,7 +833,7 @@ def main(argv: Iterable[str] | None = None, client: GitHubClient | None = None) 
             want = Version.parse(args.want)
         with update_lock(cache_dir() / "update.lock"):
             installed = install(metadata_path, client, reporter, want=want,
-                                allow_package_install=args.allow_package_install, confirm=confirm)
+                                allow_package_install=args.allow_package_install, confirm=confirm, expected_install=args.expected_install)
     except Unsupported as exc:
         reporter.result(False, str(exc))
         return EXIT_UNSUPPORTED

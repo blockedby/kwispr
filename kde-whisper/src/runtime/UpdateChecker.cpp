@@ -33,13 +33,17 @@ UpdateCheckResult UpdateCheckResult::fromJson(const QByteArray &json)
     result.installedVersion = object.value(QStringLiteral("installed")).toString();
     result.latestVersion = object.value(QStringLiteral("latest")).toString();
     result.method = object.value(QStringLiteral("method")).toString();
+    result.fingerprint = object.value(QStringLiteral("fingerprint")).toString();
     result.message = object.value(QStringLiteral("message")).toString();
     if (status == QLatin1String("available")) {
         // Only a well-formed version may reach the menu or the install command.
         result.status = isStrictVersion(result.latestVersion) ? Status::Available : Status::Error;
     } else if (status == QLatin1String("current")) {
         result.status = Status::Current;
-    } else if (status == QLatin1String("unsupported") || status == QLatin1String("unknown")) {
+    } else if (status == QLatin1String("unknown")) {
+        result.status = isStrictVersion(result.latestVersion) && result.method == QLatin1String("source")
+            ? Status::Unknown : Status::Error;
+    } else if (status == QLatin1String("unsupported")) {
         result.status = Status::Unsupported;
     }
     return result;
