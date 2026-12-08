@@ -93,6 +93,11 @@ PipeWire's Pulse server and `ydotool` (auto-paste) are optional/recommended.
 No models are bundled; each user downloads them into
 `~/.local/share/kwispr/models`.
 
+Build notes: the Debian builder installs a pinned Rust toolchain with rustup
+(1.90.0), because Debian 13's rustc 1.85 is older than the locked dependency
+graph requires (`ort` needs 1.88). The Rust build downloads crates and the ONNX
+Runtime prebuilt used by `ort` at build time, so builders need network access.
+
 ### Per-user setup after a package install
 
 A package manager runs as root and must not touch home directories, so the
