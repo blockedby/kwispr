@@ -34,8 +34,9 @@ printf 'Source: kwispr\n\nPackage: kwispr\nArchitecture: amd64\n' > "$work/shlib
 shlibs=$(sed -n 's/^shlibs:Depends=//p' "$work/shlibs.out")
 [[ -n $shlibs ]] || { echo 'dpkg-shlibdeps produced no dependencies' >&2; exit 1; }
 
-# Runtime commands used by kwispr.sh and the Python helpers.
-depends="$shlibs, bash, python3, ffmpeg, curl, jq, wl-clipboard, libnotify-bin, pulseaudio-utils, libvulkan1"
+# Runtime commands used by kwispr.sh and the Python helpers (libvulkan1 and the
+# Qt/KF6 libraries come from dpkg-shlibdeps above).
+depends="$shlibs, bash, python3, ffmpeg, curl, jq, wl-clipboard, libnotify-bin, pulseaudio-utils"
 installed_size=$(du -sk --apparent-size "$root" | cut -f1)
 
 install -d "$root/DEBIAN"
