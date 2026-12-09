@@ -21,6 +21,8 @@ SKIP_BUILD=0
 BUILD_BACKEND=""
 KEEP_BUILD_DEPS=0
 ALLOW_PACKAGE_INSTALL=0
+DEFER_RESTART=0
+PRIVILEGE_HELPER=sudo
 NO_SYSTEMD_ACTIONS="${KWISPR_INSTALL_NO_SYSTEMD:-0}"
 RUN_TESTS=0
 UNINSTALL=0
@@ -49,6 +51,8 @@ Options:
   --skip-build               Alias for --build-backend existing
   --keep-build-deps          Keep native Arch build dependencies
   --allow-package-install    Authorize pacman in noninteractive mode
+  --graphical-auth           Use pkexec instead of sudo for pacman
+  --defer-restart            Keep the running tray and local STT state unchanged
   --test                     Run developer tests after building
   --yes                      Accept recommended defaults; no prompts
   --plain                    Disable Gum and ANSI decoration
@@ -81,6 +85,8 @@ while (($#)); do
     --skip-build) SKIP_BUILD=1; shift ;;
     --keep-build-deps) KEEP_BUILD_DEPS=1; shift ;;
     --allow-package-install) ALLOW_PACKAGE_INSTALL=1; shift ;;
+    --graphical-auth) PRIVILEGE_HELPER=pkexec; shift ;;
+    --defer-restart) DEFER_RESTART=1; shift ;;
     --test) RUN_TESTS=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
     --plain) PLAIN=1; shift ;;
@@ -107,6 +113,7 @@ PREFIX="$(realpath -m "$PREFIX")"
 BIN_DIR="$PREFIX/bin"
 LIB_DIR="$PREFIX/lib/kwispr"
 RUNTIME_ROOT="$PREFIX/share/kwispr/runtime"
+INSTALL_METADATA="$PREFIX/share/kwispr/install.json"
 APPLICATIONS_DIR="$PREFIX/share/applications"
 METAINFO_DIR="$PREFIX/share/metainfo"
 ICON_DIR="$PREFIX/share/icons/hicolor/scalable/apps"
@@ -195,7 +202,7 @@ run_step() {
 }
 
 PACMAN_BIN="${KWISPR_PACMAN_BIN:-pacman}"
-SUDO_BIN="${KWISPR_SUDO_BIN:-sudo}"
+SUDO_BIN="${KWISPR_SUDO_BIN:-$PRIVILEGE_HELPER}"
 ARCH_STATE_DIR=""
 ARCH_BUILD_REFERENCE=""
 ARCH_BUILD_PACKAGE_FILE=""
@@ -398,9 +405,9 @@ prepare_native_arch_packages() {
     PACMAN_ROOT_COMMAND=("$PACMAN_BIN")
     info "Privilege escalation: not needed (already running as root)"
   else
-    command -v "$SUDO_BIN" >/dev/null 2>&1 || fail "sudo is required to install missing Arch packages"
+    command -v "$SUDO_BIN" >/dev/null 2>&1 || fail "$SUDO_BIN is required; run kwispr update in a terminal"
     PACMAN_ROOT_COMMAND=("$SUDO_BIN" "$PACMAN_BIN")
-    info "Privilege escalation: sudo will be used for pacman"
+    info "Privilege escalation: $SUDO_BIN will be used for pacman"
   fi
 
   if [[ "$ASSUME_YES" == 1 && "$ALLOW_PACKAGE_INSTALL" != 1 ]]; then
@@ -825,6 +832,50 @@ start_tray_in_graphical_session() {
   fi
 }
 
+# Record what `kwispr update` needs to reproduce this source install from a
+# verified release tarball. Packages write their own /usr/share/kwispr/install.json.
+write_install_metadata() {
+  [[ "${KWISPR_INSTALL_SKIP_METADATA:-0}" != 1 ]] || return 0
+  KWISPR_INSTALL_METADATA_PATH="$INSTALL_METADATA" \
+  KWISPR_INSTALL_VERSION_FILE="$ROOT_DIR/VERSION" \
+  KWISPR_INSTALL_PREFIX_VALUE="$PREFIX" \
+  KWISPR_INSTALL_WITH_LOCAL_STT="$WITH_LOCAL_STT" \
+  KWISPR_INSTALL_LOCAL_STT_AUTOSTART="$LOCAL_STT_AUTOSTART" \
+  KWISPR_INSTALL_TRAY_AUTOSTART="$TRAY_AUTOSTART" \
+  KWISPR_INSTALL_BUILD_BACKEND="$BUILD_BACKEND" \
+  KWISPR_INSTALL_KEEP_BUILD_DEPS="$KEEP_BUILD_DEPS" \
+  KWISPR_INSTALL_SYSTEMD_ACTIONS="$([[ "$NO_SYSTEMD_ACTIONS" == 1 ]] && echo 0 || echo 1)" \
+  python3 <<'PY'
+import json
+import os
+import re
+from pathlib import Path
+
+env = os.environ
+data = {"method": "source", "prefix": env["KWISPR_INSTALL_PREFIX_VALUE"]}
+try:
+    version = Path(env["KWISPR_INSTALL_VERSION_FILE"]).read_text(encoding="utf-8").strip()
+except OSError:
+    version = ""
+if re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+    data["version"] = version
+data["options"] = {
+    "with_local_stt": env["KWISPR_INSTALL_WITH_LOCAL_STT"] == "1",
+    "local_stt_autostart": env["KWISPR_INSTALL_LOCAL_STT_AUTOSTART"] == "1",
+    "tray_autostart": env["KWISPR_INSTALL_TRAY_AUTOSTART"] == "1",
+    "build_backend": env["KWISPR_INSTALL_BUILD_BACKEND"],
+    "keep_build_deps": env["KWISPR_INSTALL_KEEP_BUILD_DEPS"] == "1",
+    "systemd_actions": env["KWISPR_INSTALL_SYSTEMD_ACTIONS"] == "1",
+}
+path = Path(env["KWISPR_INSTALL_METADATA_PATH"])
+path.parent.mkdir(parents=True, exist_ok=True)
+temporary = path.with_name(path.name + ".tmp")
+temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+temporary.chmod(0o644)
+os.replace(temporary, path)
+PY
+}
+
 uninstall_kwispr() {
   banner
   stop_tray_processes
@@ -845,6 +896,8 @@ uninstall_kwispr() {
     ok "Kwispr tray autostart entry removed"
   fi
   rm -rf "$LIB_DIR" "$RUNTIME_ROOT"
+  rm -f "$INSTALL_METADATA"
+  rmdir "$PREFIX/share/kwispr" 2>/dev/null || true
   ok "Kwispr application files removed"
   info "Settings and downloaded models were preserved:"
   printf '  %s\n  %s\n' "$CONFIG_FILE" "$MODEL_DIR"
@@ -916,14 +969,14 @@ if [[ "$WITH_LOCAL_STT" == 1 ]]; then
     || fail "Local STT binary not found: $LOCAL_STT_RELEASE_DIR/kwispr-local-stt"
 fi
 
-stop_tray_processes
+[[ "$DEFER_RESTART" == 1 ]] || stop_tray_processes
 info "Installing application files"
 mkdir -p "$LIB_DIR" "$RUNTIME_ROOT/models" "$RUNTIME_ROOT/sounds" \
   "$APPLICATIONS_DIR" "$METAINFO_DIR" "$ICON_DIR" "$CONFIG_DIR" "$MODEL_DIR"
 install -m 0755 "$KDE_BINARY" "$LIB_DIR/kde-whisper"
 install -m 0755 "$ROOT_DIR/kwispr.sh" "$RUNTIME_ROOT/kwispr.sh"
 install -m 0755 "$ROOT_DIR/kwispr-models.py" "$RUNTIME_ROOT/kwispr-models.py"
-install -m 0755 "$ROOT_DIR/kwispr-meetings.py" "$ROOT_DIR/kwispr-meetings-setup.py" "$ROOT_DIR/kwispr-files.py" "$RUNTIME_ROOT/"
+install -m 0755 "$ROOT_DIR/kwispr-meetings.py" "$ROOT_DIR/kwispr-meetings-setup.py" "$ROOT_DIR/kwispr-files.py" "$ROOT_DIR/kwispr-update.py" "$RUNTIME_ROOT/"
 mkdir -p "$RUNTIME_ROOT/kwispr_meetings"
 install -m 0644 "$ROOT_DIR"/kwispr_meetings/*.py "$RUNTIME_ROOT/kwispr_meetings/"
 install -m 0644 "$ROOT_DIR/models/local-stt-catalog.json" "$RUNTIME_ROOT/models/local-stt-catalog.json"
@@ -971,7 +1024,9 @@ if [[ "$WITH_LOCAL_STT" == 1 ]]; then
   shopt -u nullglob
   write_local_stt_service
   systemctl_user daemon-reload
-  if [[ "$LOCAL_STT_AUTOSTART" == 1 ]]; then
+  if [[ "$DEFER_RESTART" == 1 ]]; then
+    info "Preserving local STT service state until tray restart"
+  elif [[ "$LOCAL_STT_AUTOSTART" == 1 ]]; then
     systemctl_user enable --now kwispr-local-stt.service
     ok "Local STT enabled for login"
   else
@@ -980,6 +1035,7 @@ if [[ "$WITH_LOCAL_STT" == 1 ]]; then
   fi
 else
   if [[ -f "$SYSTEMD_USER_DIR/kwispr-local-stt.service" || -d "$RUNTIME_ROOT/rust-local-stt" ]]; then
+    [[ "${KWISPR_UPDATE_PRESERVE_STT:-0}" != 1 ]] || fail "Update would remove an existing local STT installation; check the install options"
     systemctl_user disable --now kwispr-local-stt.service >/dev/null 2>&1 || true
     rm -f "$SYSTEMD_USER_DIR/kwispr-local-stt.service" "$RUNTIME_ROOT/start-local-stt.sh"
     rm -rf "$RUNTIME_ROOT/rust-local-stt"
@@ -994,7 +1050,12 @@ command -v update-desktop-database >/dev/null 2>&1 \
 [[ -x "$BIN_DIR/kwispr" ]] || fail "Installed CLI validation failed"
 [[ -x "$BIN_DIR/kde-whisper" ]] || fail "Installed tray validation failed"
 [[ -f "$RUNTIME_ROOT/models/local-stt-catalog.json" ]] || fail "Installed catalog validation failed"
-start_tray_in_graphical_session
+if command -v python3 >/dev/null 2>&1; then
+  write_install_metadata || fail "Could not write $INSTALL_METADATA"
+else
+  warn "python3 not found; install metadata not written, so 'kwispr update' is unavailable"
+fi
+[[ "$DEFER_RESTART" == 1 ]] || start_tray_in_graphical_session
 ok "Kwispr installed successfully"
 
 printf '\n'

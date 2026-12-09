@@ -21,6 +21,7 @@ public:
     virtual void stopLocalStt() = 0;
     virtual void retryLastFailed() = 0;
     virtual void quitApplication() = 0;
+    virtual void installUpdate() = 0;
     virtual LocalSttState localSttState() const = 0;
 };
 
@@ -34,6 +35,9 @@ public:
     QMenu *menu() const;
     void refreshState();
     void setMeetingState(const QString &state);
+    // Shows "Update to vX.Y.Z" at the top of the menu; an empty version hides it.
+    void setAvailableUpdate(const QString &version);
+    QString availableUpdate() const;
 
 private:
     QAction *addAction(const QString &text, void (ITrayActions::*method)());
@@ -46,4 +50,7 @@ private:
     QAction *m_stopLocalSttAction = nullptr;
     QAction *m_retryLastFailedAction = nullptr;
     QAction *m_meetingsAction = nullptr;
+    QAction *m_updateAction = nullptr;
+    QAction *m_updateSeparator = nullptr;
+    QString m_availableUpdate;
 };

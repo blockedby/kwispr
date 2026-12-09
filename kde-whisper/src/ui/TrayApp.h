@@ -14,6 +14,9 @@ class KwisprController;
 class SettingsDialog;
 class MeetingDialog;
 class ModelManager;
+class UpdateChecker;
+class UpdateDialog;
+struct UpdateCheckResult;
 
 class TrayApp : public QObject, public ITrayActions
 {
@@ -34,10 +37,15 @@ public:
     void stopLocalStt() override;
     void retryLastFailed() override;
     void quitApplication() override;
+    void installUpdate() override;
     LocalSttState localSttState() const override;
+
+    UpdateChecker *updateChecker() const;
+    TrayController *controller() const;
 
 private:
     void showTranscriptionDialog();
+    void handleUpdateCheck(const UpdateCheckResult &result);
 
     QString m_repoRoot;
     QString m_cacheDir;
@@ -47,4 +55,10 @@ private:
     KStatusNotifierItem *m_notifier = nullptr;
     QPointer<SettingsDialog> m_settingsDialog;
     QPointer<MeetingDialog> m_meetingDialog;
+    UpdateChecker *m_updateChecker = nullptr;
+    QPointer<UpdateDialog> m_updateDialog;
+    QString m_notifiedUpdate;
+    QString m_updateDetails;
+    QString m_updateFingerprint;
+    bool m_sourceUpdate = false;
 };

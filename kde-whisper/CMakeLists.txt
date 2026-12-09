@@ -33,6 +33,7 @@ add_library(kde_whisper_core STATIC
     src/runtime/LocalSttClient.cpp
     src/runtime/ProcessRunner.cpp
     src/runtime/RetryState.cpp
+    src/runtime/UpdateChecker.cpp
     src/models/ModelCatalog.cpp
     src/models/ModelManager.cpp
     src/ui/GlobalShortcut.cpp
@@ -41,6 +42,7 @@ add_library(kde_whisper_core STATIC
     src/ui/SettingsDialog.cpp
     src/ui/TrayApp.cpp
     src/ui/TrayController.cpp
+    src/ui/UpdateDialog.cpp
 )
 target_include_directories(kde_whisper_core PUBLIC src)
 target_link_libraries(kde_whisper_core PUBLIC Qt6::Core Qt6::Network Qt6::Widgets Qt6::DBus KF6::GlobalAccel KF6::StatusNotifierItem)
@@ -62,6 +64,7 @@ install(PROGRAMS
     "${CMAKE_CURRENT_SOURCE_DIR}/../kwispr-meetings.py"
     "${CMAKE_CURRENT_SOURCE_DIR}/../kwispr-meetings-setup.py"
     "${CMAKE_CURRENT_SOURCE_DIR}/../kwispr-files.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../kwispr-update.py"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/kwispr/runtime")
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../kwispr_meetings"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/kwispr/runtime"
@@ -141,6 +144,11 @@ if(BUILD_TESTING)
     add_executable(EnvFileTest tests/env_file_test.cpp)
     target_link_libraries(EnvFileTest PRIVATE kde_whisper_core Qt6::Test)
     add_test(NAME EnvFileTest COMMAND EnvFileTest)
+
+    add_executable(UpdateCheckerTest tests/update_checker_test.cpp)
+    target_link_libraries(UpdateCheckerTest PRIVATE kde_whisper_core Qt6::Test Qt6::Widgets)
+    add_test(NAME UpdateCheckerTest COMMAND UpdateCheckerTest)
+    set_tests_properties(UpdateCheckerTest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(ScaffoldTest tests/scaffold_test.cpp)
     target_link_libraries(ScaffoldTest PRIVATE kde_whisper_core Qt6::Test)

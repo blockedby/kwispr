@@ -171,6 +171,7 @@ private:
     QKeySequenceEdit *m_globalShortcutEdit = nullptr;
     QLabel *m_globalShortcutStatusLabel = nullptr;
     QCheckBox *m_autopasteCheck = nullptr;
+    QCheckBox *m_updateCheck = nullptr;
     QComboBox *m_pasteHotkeyCombo = nullptr;
     QDoubleSpinBox *m_autopasteDelaySpin = nullptr;
     QCheckBox *m_vadEnabledCheck = nullptr;

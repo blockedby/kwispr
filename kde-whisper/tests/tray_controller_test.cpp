@@ -27,6 +27,8 @@ public:
     void stopLocalStt() override { ++stopCalls; state = LocalSttState::Stopped; }
     void retryLastFailed() override { ++retryCalls; }
     void quitApplication() override { ++quitCalls; }
+    void installUpdate() override { ++updateCalls; }
+    int updateCalls = 0;
     LocalSttState localSttState() const override { return state; }
 };
 
@@ -38,6 +40,7 @@ private slots:
     void retryEnabledOnlyWhenLastFailedExists();
     void localSttActionsReflectStatus();
     void recordingMeetingHasVisibleTrayLabel();
+    void updateEntryAppearsOnlyWhenAvailable();
 };
 
 static QAction *actionByText(QMenu *menu, const QString &text)
@@ -162,6 +165,33 @@ void TrayControllerTest::recordingMeetingHasVisibleTrayLabel()
     QCOMPARE(actions.meetingCalls, 1);
     controller.setMeetingState(QStringLiteral("complete"));
     QVERIFY(actionByText(controller.menu(), QStringLiteral("Meetings…")));
+}
+
+void TrayControllerTest::updateEntryAppearsOnlyWhenAvailable()
+{
+    QTemporaryDir cacheDir;
+    QVERIFY(cacheDir.isValid());
+    FakeTrayActions actions;
+    TrayController controller(&actions, cacheDir.path());
+    QMenu *menu = controller.menu();
+    QAction *first = menu->actions().first();
+    QVERIFY(!first->isVisible());
+    QVERIFY(!menu->actions().at(1)->isVisible());
+
+    controller.setAvailableUpdate(QStringLiteral("1.4.0"));
+    QAction *update = actionByText(menu, QStringLiteral("Update to v1.4.0"));
+    QVERIFY(update);
+    QCOMPARE(menu->actions().first(), update);
+    QVERIFY(update->isVisible());
+    QVERIFY(menu->actions().at(1)->isSeparator());
+    QVERIFY(menu->actions().at(1)->isVisible());
+    QCOMPARE(controller.availableUpdate(), QStringLiteral("1.4.0"));
+    update->trigger();
+    QCOMPARE(actions.updateCalls, 1);
+
+    controller.setAvailableUpdate(QString());
+    QVERIFY(!update->isVisible());
+    QVERIFY(controller.availableUpdate().isEmpty());
 }
 
 QTEST_MAIN(TrayControllerTest)
