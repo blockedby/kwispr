@@ -480,6 +480,31 @@ class SourceInstallTest(SelfUpdateTestCase):
             "--keep-build-deps", "--no-systemd-actions", "--allow-package-install",
         ])
 
+    def test_existing_source_install_updates_with_auto_and_inherited_proxy(self) -> None:
+        self.write_metadata("source", "1.2.0", options={
+            "with_local_stt": True, "build_backend": "existing",
+        })
+        self.github.publish("1.3.0", {"kwispr-1.3.0.tar.gz": source_tarball("1.3.0")})
+        runner = RecordingRunner(self.metadata, "1.3.0")
+        proxy_env = {
+            "http_proxy": "http://127.0.0.1:10890",
+            "HTTPS_PROXY": "http://127.0.0.1:10890",
+            "ALL_PROXY": "socks5h://127.0.0.1:10890",
+            "no_proxy": "127.0.0.1",  # Keep the fake GitHub server local.
+            "KWISPR_PODMAN_NETWORK": "auto",
+        }
+        with mock.patch.dict(os.environ, {**proxy_env, "KWISPR_LOCAL_STT_RELEASE_DIR": "/old/release"}):
+            self.install(runner)
+        call = runner.calls[0]
+        self.assertEqual(call["command"][2:], [
+            "--prefix", str(self.root / "prefix"), "--yes", "--plain", "--no-open-settings",
+            "--with-local-stt", "--build-backend", "auto",
+        ])
+        self.assertNotIn("KWISPR_LOCAL_STT_RELEASE_DIR", call["env"])
+        for key, value in proxy_env.items():
+            self.assertEqual(call["env"][key], value)
+        self.assert_work_clean()
+
     def test_rejects_unsafe_or_mismatched_source_archives(self) -> None:
         cases = {
             "traversal": source_tarball("1.3.0", extra={"kwispr-1.3.0/../../escape": b"x"}),
