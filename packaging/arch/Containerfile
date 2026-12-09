@@ -6,7 +6,7 @@ RUN pacman -Syu --noconfirm --needed --disable-download-timeout \
     base-devel git \
     cmake ninja extra-cmake-modules qt6-tools \
     qt6-base kcoreaddons kdbusaddons kglobalaccel kstatusnotifieritem \
-    rust clang pkgconf vulkan-headers vulkan-icd-loader shaderc spirv-headers \
+    rust clang ccache pkgconf vulkan-headers vulkan-icd-loader shaderc spirv-headers \
     python ffmpeg curl jq wl-clipboard libnotify libpulse \
   && pacman -Scc --noconfirm \
   && useradd --create-home builder \

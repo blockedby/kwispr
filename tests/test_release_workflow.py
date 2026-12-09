@@ -352,6 +352,25 @@ class WorkflowWiringTest(unittest.TestCase):
         self.assertNotIn('contents: write', text)
         self.assertNotIn('publish.py', text)
 
+    def test_rust_ci_uses_shared_cache_without_pr_export(self):
+        text = self.read('ci.yml').split('\n  rust:\n', 1)[1].split('\n  lint:\n', 1)[0]
+        self.assertEqual(text.count('docker/build-push-action@'), 1)
+        self.assertIn('ref: ${{ inputs.ref || github.sha }}', text)
+        self.assertIn('cache-from: type=gha,scope=rust-deps', text)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", text)
+        self.assertIn("inputs.ref == '' &&", text)
+        self.assertNotIn("github.event_name == 'pull_request'", text)
+        self.assertEqual(text.count('cargo test --locked'), 1)
+        self.assertNotIn('podman run', text)
+
+    def test_native_compiler_caches_are_isolated_by_distro_and_dependencies(self):
+        for workflow in ('release.yml', 'native-packages.yml'):
+            text = self.read(workflow)
+            self.assertIn('native-ccache-v1-${{ matrix.distro }}-${{ runner.arch }}-', text)
+            self.assertIn("'rust-local-stt/Cargo.lock', 'rust-local-stt/vendor/**'", text)
+            self.assertIn('KWISPR_NATIVE_CCACHE_DIR: ${{ runner.temp }}/native-ccache', text)
+        self.assertIn('inputs.commit == github.sha', self.read('native-packages.yml'))
+
     def test_ci_runs_every_python_group(self):
         text = self.read('ci.yml')
         import importlib.util

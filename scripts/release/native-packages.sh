@@ -11,6 +11,8 @@
 #   KWISPR_CONTAINER_NETWORK  optional --network value for builds and containers,
 #                             e.g. "host" behind a localhost-only HTTP proxy
 #   KWISPR_PACKAGE_IMAGE      override the builder image tag
+#   KWISPR_NATIVE_CCACHE_DIR   optional host directory for native compiler cache;
+#                             never contains package outputs or Cargo artifacts
 set -Eeuo pipefail
 [[ $# == 3 && $1 =~ ^(arch|debian)$ && $2 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$ ]] || {
   echo 'Usage: native-packages.sh arch|debian VERSION NEW_OUTPUT_DIR' >&2; exit 2;
@@ -51,8 +53,37 @@ bash "$root/scripts/release/source-archive.sh" "$version" "$work/source"
 source_sha=$(sha256sum "$work/source/kwispr-$version.tar.gz" | cut -d' ' -f1)
 
 "$engine" build "${network[@]}" -t "$image" -f "$root/packaging/$distro/Containerfile" "$root/packaging/$distro"
-"$engine" run -d "${network[@]}" --name "$name" "$image" sleep infinity >/dev/null
-"$engine" exec "$name" mkdir -p /input /artifacts
+cache_env=()
+cache_dir=${KWISPR_NATIVE_CCACHE_DIR:-}
+if [[ -n $cache_dir ]]; then
+  # Keep managed cache files in a dedicated child of the caller's directory.
+  cache_dir=$(realpath -m -- "$cache_dir")/ccache
+  [[ ! -L $cache_dir ]] || { echo 'Refusing symlinked compiler cache directory' >&2; exit 2; }
+  # Cache compiler results, not final binaries or Cargo target directories.
+  # The compiler and headers are still checked by ccache on every invocation.
+  # Explicit launchers avoid ggml's automatic CCACHE_SLOPPINESS setting.
+  cache_env=(
+    -e CCACHE_DIR=/ccache -e CCACHE_BASEDIR=/work
+    -e CCACHE_COMPILERCHECK=content -e CCACHE_MAXSIZE=500M
+    -e TMPDIR=/work
+    -e 'TRANSCRIBE_CMAKE_ARGS=-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
+  )
+fi
+"$engine" run -d "${network[@]}" "${cache_env[@]}" --name "$name" "$image" sleep infinity >/dev/null
+"$engine" exec "$name" mkdir -p /input /artifacts /work
+if [[ -n $cache_dir ]]; then
+  mkdir -p "$cache_dir"
+  "$engine" exec "$name" mkdir -p /ccache
+  # Copy instead of bind-mounting, so neither builder UID mapping nor SELinux
+  # affects the host cache's ownership (Docker and Podman both support cp).
+  "$engine" cp "$cache_dir/." "$name:/ccache/"
+  if [[ $distro == arch ]]; then
+    "$engine" exec "$name" chown -R builder:builder /ccache
+    "$engine" exec "$name" runuser -u builder -- ccache -z
+  else
+    "$engine" exec "$name" ccache -z
+  fi
+fi
 "$engine" cp "$work/source/kwispr-$version.tar.gz" "$name:/input/"
 
 if [[ $distro == arch ]]; then
@@ -101,6 +132,18 @@ else
     apt-get install -y --reinstall --no-install-recommends "/tmp/kwispr-test/$1"
     apt-get purge -y kwispr
     test ! -e /usr/share/kwispr && test ! -e /usr/lib/kwispr && test ! -e /usr/bin/kwispr' _ "$package" "$version"
+fi
+
+if [[ -n $cache_dir ]]; then
+  if [[ $distro == arch ]]; then
+    "$engine" exec "$name" runuser -u builder -- ccache -s
+  else
+    "$engine" exec "$name" ccache -s
+  fi
+  # Replace rather than overlay to retain ccache's size limit and evictions.
+  # Only update the host cache after the package passed all install tests.
+  find "$cache_dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+  "$engine" cp "$name:/ccache/." "$cache_dir/"
 fi
 
 mkdir -p "$output"
