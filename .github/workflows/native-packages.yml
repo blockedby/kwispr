@@ -40,11 +40,25 @@ jobs:
         env:
           REVISION: ${{ inputs.commit }}
         run: test "$(git rev-parse HEAD)" = "$REVISION"
+      - name: Restore native compiler cache
+        id: native-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/native-ccache
+          key: native-ccache-v1-${{ matrix.distro }}-${{ runner.arch }}-${{ hashFiles('rust-local-stt/Cargo.toml', 'rust-local-stt/Cargo.lock', 'rust-local-stt/vendor/**', 'packaging/**/Containerfile', 'packaging/arch/PKGBUILD.in', 'packaging/debian/build.sh', 'packaging/common/build.sh', 'scripts/release/native-packages.sh') }}-${{ inputs.commit }}
+          restore-keys: native-ccache-v1-${{ matrix.distro }}-${{ runner.arch }}-${{ hashFiles('rust-local-stt/Cargo.toml', 'rust-local-stt/Cargo.lock', 'rust-local-stt/vendor/**', 'packaging/**/Containerfile', 'packaging/arch/PKGBUILD.in', 'packaging/debian/build.sh', 'packaging/common/build.sh', 'scripts/release/native-packages.sh') }}-
       - name: Build and validate in disposable containers
         env:
           DISTRO: ${{ matrix.distro }}
           VERSION: ${{ inputs.version }}
+          KWISPR_NATIVE_CCACHE_DIR: ${{ runner.temp }}/native-ccache
         run: bash scripts/release/native-packages.sh "$DISTRO" "$VERSION" "$RUNNER_TEMP/native-assets"
+      - name: Save native compiler cache for this branch
+        if: inputs.commit == github.sha && steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/native-ccache
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.distro }}-${{ inputs.version }}
