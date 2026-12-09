@@ -1,3 +1,4 @@
+mod cli;
 mod compute;
 
 use anyhow::{anyhow, Context, Result};
@@ -173,25 +174,47 @@ const DEFAULT_LOCAL_STT_PORT: u16 = 19650;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args = match cli::parse(env::args().skip(1)) {
+        Ok(cli::Action::Serve(args)) => args,
+        Ok(cli::Action::Help) => {
+            print!("{}", cli::HELP);
+            return Ok(());
+        }
+        Ok(cli::Action::Version) => {
+            println!("kwispr-local-stt {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("Error: {error}\nTry 'kwispr-local-stt --help' for usage.");
+            std::process::exit(2);
+        }
+    };
     let compute = ComputeDevice::parse(
-        &env_or_arg("--compute-device", "KWISPR_LOCAL_STT_DEVICE").unwrap_or_else(|| "auto".into()),
+        &args
+            .env_or_arg("--compute-device", "KWISPR_LOCAL_STT_DEVICE")
+            .unwrap_or_else(|| "auto".into()),
     )?;
     transcribe_cpp::init_logging();
     transcribe_cpp::init_backends_default()
         .context("initialize transcribe-cpp dynamic backends")?;
     let (model_options, device_name) = compute.select(&transcribe_cpp::devices())?;
     println!("local STT compute: {compute:?} ({device_name})");
-    let host = arg("--host").unwrap_or_else(|| DEFAULT_LOCAL_STT_HOST.into());
-    let port: u16 = arg("--port")
+    let host = args
+        .get("--host")
+        .unwrap_or_else(|| DEFAULT_LOCAL_STT_HOST.into());
+    let port: u16 = args
+        .get("--port")
         .map(|value| value.parse())
         .transpose()?
         .unwrap_or(DEFAULT_LOCAL_STT_PORT);
-    let catalog_path =
-        PathBuf::from(arg("--catalog").unwrap_or_else(|| "models/local-stt-catalog.json".into()));
+    let catalog_path = PathBuf::from(
+        args.get("--catalog")
+            .unwrap_or_else(|| "models/local-stt-catalog.json".into()),
+    );
     let model_dir = env::var("KWISPR_MODEL_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home_models_dir());
-    let vad = VadConfig::from_env_and_args()?;
+    let vad = VadConfig::from_env_and_args(&args)?;
     let catalog: Catalog = serde_json::from_slice(
         &std::fs::read(&catalog_path)
             .with_context(|| format!("read catalog {}", catalog_path.display()))?,
@@ -922,41 +945,39 @@ fn home_models_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(".local/share/kwispr/models")
 }
-fn arg(name: &str) -> Option<String> {
-    let mut args = env::args().skip(1);
-    while let Some(a) = args.next() {
-        if a == name {
-            return args.next();
-        }
-    }
-    None
-}
-fn env_or_arg(name: &str, var: &str) -> Option<String> {
-    arg(name).or_else(|| env::var(var).ok())
-}
-
 impl VadConfig {
-    fn from_env_and_args() -> Result<Self> {
-        let provider =
-            parse_vad_provider(env_or_arg("--vad-provider", "KWISPR_VAD_PROVIDER").as_deref())?;
+    fn from_env_and_args(args: &cli::Args) -> Result<Self> {
+        let provider = parse_vad_provider(
+            args.env_or_arg("--vad-provider", "KWISPR_VAD_PROVIDER")
+                .as_deref(),
+        )?;
         let config = Self {
-            enabled: parse_bool(env_or_arg("--vad-enabled", "KWISPR_VAD_ENABLED").as_deref())
-                .unwrap_or(false),
+            enabled: parse_bool(
+                args.env_or_arg("--vad-enabled", "KWISPR_VAD_ENABLED")
+                    .as_deref(),
+            )
+            .unwrap_or(false),
             provider,
-            model_path: env_or_arg("--vad-model", "KWISPR_VAD_MODEL").map(PathBuf::from),
-            threshold: env_or_arg("--vad-threshold", "KWISPR_VAD_THRESHOLD")
+            model_path: args
+                .env_or_arg("--vad-model", "KWISPR_VAD_MODEL")
+                .map(PathBuf::from),
+            threshold: args
+                .env_or_arg("--vad-threshold", "KWISPR_VAD_THRESHOLD")
                 .unwrap_or_else(|| default_vad_threshold(provider).into())
                 .parse()
                 .context("parse VAD threshold")?,
-            frame_ms: env_or_arg("--vad-frame-ms", "KWISPR_VAD_FRAME_MS")
+            frame_ms: args
+                .env_or_arg("--vad-frame-ms", "KWISPR_VAD_FRAME_MS")
                 .unwrap_or_else(|| "30".into())
                 .parse()
                 .context("parse VAD frame ms")?,
-            min_speech_ms: env_or_arg("--vad-min-speech-ms", "KWISPR_VAD_MIN_SPEECH_MS")
+            min_speech_ms: args
+                .env_or_arg("--vad-min-speech-ms", "KWISPR_VAD_MIN_SPEECH_MS")
                 .unwrap_or_else(|| "150".into())
                 .parse()
                 .context("parse VAD min speech ms")?,
-            padding_ms: env_or_arg("--vad-padding-ms", "KWISPR_VAD_PADDING_MS")
+            padding_ms: args
+                .env_or_arg("--vad-padding-ms", "KWISPR_VAD_PADDING_MS")
                 .unwrap_or_else(|| "120".into())
                 .parse()
                 .context("parse VAD padding ms")?,
