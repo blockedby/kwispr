@@ -20,6 +20,8 @@ Use the punctuation sample button, or write a short example in the language you 
 
 For OpenRouter audio chat, `KWISPR_CHAT_MAX_TOKENS` optionally sets `max_tokens` (1–32768), and `KWISPR_CHAT_REASONING_EFFORT` optionally sends `reasoning.effort` as `minimal`, `low`, `medium`, or `high`. Both fields are omitted by default. A chat response must finish with `finish_reason=stop` and string transcript content; incomplete or malformed responses keep the WAV and failure marker without copying or pasting partial text. Set `KWISPR_CHAT_ALLOW_EMPTY=1` only when the chat prompt asks for an empty response on silence. A complete empty response then leaves the WAV and clipboard untouched and clears the failure marker; the default remains `0`.
 
+Failed transcription requests are retried up to `KWISPR_STT_MAX_ATTEMPTS` times in total (1–5, default `3`; set `1` to disable retries). Kwispr retries connection failures, `408`, `429` and `5xx`. It does not retry a client-side `--max-time` expiry, because that request may still be processed and billed upstream. When OpenRouter reports that the upstream provider timed out fetching the inline audio (HTTP 400 "Download multimodal file timed out", seen on long recordings), the retry sends a 48 kbps mono MP3 instead of the WAV. If ffmpeg cannot produce one, Kwispr stops without resending the same WAV. Other `4xx` errors are never retried.
+
 For Auto with Russian and English candidates, the sample button inserts a bilingual example:
 
 > Привет! Давай проверим pull request: сначала code review, потом тесты. Looks good! What should we fix?

@@ -72,6 +72,13 @@ class KwisprScriptHarness:
         (self.root / "curl_response.json").write_text(body, encoding="utf-8")
         (self.root / "curl_code.txt").write_text(str(http_code), encoding="utf-8")
 
+    def fake_curl_sequence(self, *responses: tuple[Any, ...]) -> None:
+        """Return (code, body[, exit_status]) in order; the last one repeats."""
+        items = [{"code": r[0], "body": r[1] if isinstance(r[1], str) else json.dumps(r[1]),
+                  "exit": r[2] if len(r) > 2 else 0}
+                 for r in responses]
+        (self.root / "curl_sequence.json").write_text(json.dumps(items), encoding="utf-8")
+
     def environment(self, **overrides: str) -> dict[str, str]:
         # Real desktop settings/credentials must never affect the fake API.
         env = {key: value for key, value in os.environ.items()
@@ -163,7 +170,9 @@ class KwisprScriptHarness:
 import json, os, shutil, sys
 root = os.environ["KWISPR_CONTRACT_ROOT"]
 args = sys.argv[1:]
-with open(os.path.join(root, "curl_invocations.jsonl"), "a", encoding="utf-8") as fh:
+inv_path = os.path.join(root, "curl_invocations.jsonl")
+call_index = sum(1 for _ in open(inv_path, encoding="utf-8")) if os.path.exists(inv_path) else 0
+with open(inv_path, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(args) + "\n")
 out = None
 for i, arg in enumerate(args):
@@ -178,15 +187,25 @@ for i, arg in enumerate(args):
     if value and value.startswith("@"):
         src = value[1:]
         if os.path.exists(src):
-            shutil.copyfile(src, os.path.join(root, "curl_data_binary_0.json"))
+            if call_index == 0:
+                shutil.copyfile(src, os.path.join(root, "curl_data_binary_0.json"))
+            shutil.copyfile(src, os.path.join(root, f"curl_data_binary_call_{call_index}.json"))
 body_path = os.path.join(root, "curl_response.json")
 code_path = os.path.join(root, "curl_code.txt")
-body = open(body_path, encoding="utf-8").read() if os.path.exists(body_path) else "{}"
-code = open(code_path, encoding="utf-8").read().strip() if os.path.exists(code_path) else "200"
+seq_path = os.path.join(root, "curl_sequence.json")
+if os.path.exists(seq_path):
+    seq = json.load(open(seq_path, encoding="utf-8"))
+    item = seq[min(call_index, len(seq) - 1)]
+    body, code, exit_status = item["body"], str(item["code"]), int(item.get("exit", 0))
+else:
+    exit_status = 0
+    body = open(body_path, encoding="utf-8").read() if os.path.exists(body_path) else "{}"
+    code = open(code_path, encoding="utf-8").read().strip() if os.path.exists(code_path) else "200"
 if out:
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(body)
 sys.stdout.write(code)
+sys.exit(exit_status)
 ''',
         )
         self._write_executable(

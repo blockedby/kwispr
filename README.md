@@ -27,6 +27,8 @@ Open **Kwispr Settings**, choose a backend, and assign a global hotkey. The firs
 
 Settings are stored in `~/.config/kwispr/config.env`. To run directly from the repository, copy `.env.example` to `.env`.
 
+Releases also ship system-wide Arch Linux (`.pkg.tar.zst`) and Debian 13 (`.deb`) packages; see [releases and packages](docs/releases.md#what-the-packages-install) for the per-user steps after a package install.
+
 ## Local transcription
 
 For private offline dictation, install the local runtime and a model from the built-in verified catalog:
@@ -176,7 +178,7 @@ python3 -m unittest discover
 ./rust-local-stt/build-in-podman.sh
 ```
 
-Learn more: [dictation quality and vocabulary](docs/dictation-quality.md) · [local STT](docs/local-stt.md) · [KDE app](docs/kde-whisper.md)
+Learn more: [dictation quality and vocabulary](docs/dictation-quality.md) · [local STT](docs/local-stt.md) · [KDE app](docs/kde-whisper.md) · [releases, packages and CI](docs/releases.md)
 
 ## License
 

@@ -37,6 +37,24 @@ QString configFilePath()
         .filePath(QStringLiteral("kwispr/config.env"));
 }
 
+// install.sh writes the unit to ~/.config/systemd/user; native packages ship
+// it in the system user-unit directories, where systemctl --user finds it too.
+bool localSttServiceInstalled()
+{
+    const QString unit = QStringLiteral("systemd/user/kwispr-local-stt.service");
+    const QStringList candidates{
+        QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)).filePath(unit),
+        QStringLiteral("/etc/") + unit,
+        QStringLiteral("/usr/lib/") + unit,
+    };
+    for (const QString &path : candidates) {
+        if (QFileInfo::exists(path)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void loadConfigWithLegacyMigration(EnvFile *env, const QString &configPath, const QString &legacyPath)
 {
     if (env->load(configPath)) {
@@ -272,9 +290,7 @@ void TrayApp::openSettings()
         }
     }
 
-    const QString servicePath = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
-        .filePath(QStringLiteral("systemd/user/kwispr-local-stt.service"));
-    const bool localRuntimeInstalled = QFileInfo::exists(servicePath);
+    const bool localRuntimeInstalled = localSttServiceInstalled();
     QString previousLocalSttDevice = settings.localSttDevice;
     QString previousLocalSttHost = settings.localSttHost;
     int previousLocalSttPort = settings.localSttPort;

@@ -1,0 +1,142 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # Reused by release.yml to check the exact merged revision before packaging.
+  workflow_call:
+    inputs:
+      ref:
+        description: Full commit SHA to check
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  python:
+    name: python (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Disjoint shards of `python3 -m unittest discover`; see scripts/ci/python-tests.py.
+        group: [shell, installer, meetings, other]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Runtime tools used by the tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg desktop-file-utils
+      - name: jq 1.8.2 (pinned)
+        # jq <= 1.8.1 (Ubuntu 24.04 ships 1.7.1) miscounts multibyte text that
+        # spans its 4 KiB input buffer, which breaks the 4096-character prompt
+        # limit contract test. Install the upstream release binary instead.
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/jq" https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64
+          echo "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f  $RUNNER_TEMP/jq" | sha256sum --check --strict
+          sudo install -m 0755 "$RUNNER_TEMP/jq" /usr/local/bin/jq
+          jq --version
+      - name: Run test group
+        env:
+          GROUP: ${{ matrix.group }}
+        run: python3 scripts/ci/python-tests.py "$GROUP"
+  kde:
+    needs: lint
+    if: needs.lint.outputs.kde != 'skip'
+    name: kde-whisper (Podman, ctest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Build and test in the KDE dev container
+        env:
+          KWISPR_KDE_EPHEMERAL: ${{ github.event_name == 'pull_request' && inputs.ref == '' && '1' || '0' }}
+        run: ./kde-whisper/scripts/podman-test.sh
+  rust:
+    needs: lint
+    if: needs.lint.outputs.rust != 'skip'
+    name: rust-local-stt (Podman, cargo test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Build the Rust builder image
+        if: github.event_name != 'pull_request' || inputs.ref != ''
+        run: podman build -t kwispr-local-stt-builder -f rust-local-stt/Containerfile rust-local-stt
+      - name: cargo test
+        if: github.event_name != 'pull_request' || inputs.ref != ''
+        run: |
+          podman run --rm -v "$PWD":/work:Z -w /work/rust-local-stt \
+            kwispr-local-stt-builder cargo test --locked
+      - uses: docker/setup-buildx-action@v3
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+      - name: Prepare PR dependency recipe
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+        run: cat rust-local-stt/Containerfile scripts/ci/rust-deps.containerfile > "$RUNNER_TEMP/Rust.Containerfile"
+      - uses: docker/build-push-action@v6
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+        with:
+          context: rust-local-stt
+          file: ${{ runner.temp }}/Rust.Containerfile
+          tags: kwispr-local-stt-ci
+          load: true
+          cache-from: type=gha,scope=rust-deps
+          cache-to: type=gha,scope=rust-deps,mode=max
+      - name: Test checkout against compiled dependencies
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+        run: docker run --rm -v "$PWD":/work:ro kwispr-local-stt-ci cargo test --locked
+  lint:
+    outputs:
+      rust: ${{ steps.scope.outputs.rust }}
+      kde: ${{ steps.scope.outputs.kde }}
+    name: workflow and shell syntax
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select native PR tests
+        id: scope
+        if: github.event_name == 'pull_request' && inputs.ref == ''
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Compare the tested merge tree to its base, not just the last push.
+          shared=(.github/workflows/ci.yml scripts/ci models/local-stt-catalog.json .gitmodules .gitattributes)
+          select_job() {
+            local job=$1
+            shift
+            if git diff --quiet --no-ext-diff "$BASE" HEAD -- "${shared[@]}" "$@"; then
+              echo "$job=skip" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          select_job rust rust-local-stt .cargo rust-toolchain rust-toolchain.toml
+          select_job kde kde-whisper README.md docs/kde-whisper.md 'kwispr*.py' kwispr.sh kwispr_meetings sounds
+      - name: actionlint
+        run: docker run --rm -v "$PWD":/repo:ro -w /repo docker.io/rhysd/actionlint:1.7.7 -color
+      - name: bash -n
+        run: |
+          for script in kwispr.sh install.sh setup.sh packaging/common/build.sh packaging/common/start-local-stt \
+                        packaging/debian/build.sh scripts/release/*.sh; do
+            bash -n "$script"
+          done

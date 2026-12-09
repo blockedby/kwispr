@@ -1,22 +1,4 @@
 FROM docker.io/library/archlinux:latest
 
-RUN pacman -Syu --noconfirm --needed \
-    base-devel \
-    cmake \
-    ninja \
-    extra-cmake-modules \
-    qt6-base \
-    qt6-tools \
-    kcoreaddons \
-    kdbusaddons \
-    kglobalaccel \
-    kconfig \
-    kconfigwidgets \
-    knotifications \
-    kstatusnotifieritem \
-    kwidgetsaddons \
-    ki18n \
-    desktop-file-utils \
-    python \
-    git \
-  && pacman -Scc --noconfirm
+COPY kde-whisper/scripts/install-dev-deps.sh /tmp/install-dev-deps.sh
+RUN bash /tmp/install-dev-deps.sh && pacman -Scc --noconfirm
