@@ -128,8 +128,18 @@ How an update is installed depends on `<prefix>/share/kwispr/install.json`:
 - **source** installs (`./install.sh` from a release tarball): the new tarball is
   extracted to a temporary directory and its `install.sh` is run with your
   recorded prefix and options (local STT, autostart, build backend). Settings
-  and models are kept. Add `--allow-package-install` if a native build needs
-  missing Arch packages.
+  and models are kept. An install recorded with `--build-backend existing`
+  uses `auto` for updates, since the new source archive has no prebuilt artifacts.
+  Add `--allow-package-install` if a native build needs missing Arch packages.
+
+The Podman build wrappers (including source updates) automatically use host
+networking for build and run when an exported `http_proxy`, `https_proxy`,
+`all_proxy` or `ftp_proxy` (any case) points at `localhost`, `127.0.0.0/8`, or
+`::1`. This lets containers reach a proxy listening on the host's loopback.
+Host networking reduces network isolation. Set `KWISPR_PODMAN_NETWORK=default`
+to retain Podman's normal networking even with a loopback proxy, or
+`KWISPR_PODMAN_NETWORK=host` to force host networking. The default is `auto`.
+Source updates inherit these environment variables from the updater process.
 
 Every download is checked against the release's `SHA256SUMS` and declared size
 before anything is installed. A known version is replaced only by a newer stable release.

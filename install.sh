@@ -60,6 +60,9 @@ Options:
   --uninstall                Remove installed application files
   -h, --help                 Show this help
 
+Podman networking:
+  KWISPR_PODMAN_NETWORK=auto|host|default (auto uses host for loopback proxies)
+
 Artifact overrides for packaging/tests:
   KWISPR_KDE_BINARY=/path/to/kde-whisper
   KWISPR_LOCAL_STT_RELEASE_DIR=/path/to/release
