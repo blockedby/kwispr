@@ -630,8 +630,13 @@ class InstallerContractTest(unittest.TestCase):
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         self.assertEqual(metadata["method"], "source")
         self.assertEqual(metadata["prefix"], str(self.prefix))
-        # A git checkout without a VERSION file has no release version to compare.
-        self.assertNotIn("version", metadata)
+        # The installed version comes from the checkout's VERSION file; a tree
+        # without one has no release version to compare.
+        version_file = REPO_ROOT / "VERSION"
+        if version_file.exists():
+            self.assertEqual(metadata["version"], version_file.read_text(encoding="utf-8").strip())
+        else:
+            self.assertNotIn("version", metadata)
         self.assertEqual(metadata["options"], {
             "with_local_stt": False, "local_stt_autostart": False, "tray_autostart": False,
             "build_backend": "existing", "keep_build_deps": False, "systemd_actions": False,
