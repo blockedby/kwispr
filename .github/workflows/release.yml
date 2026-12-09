@@ -64,8 +64,8 @@ jobs:
           path: ${{ runner.temp }}/native-ccache
           # Restore across releases with unchanged dependencies; save a new
           # snapshot per revision so rolling distro toolchain changes refresh it.
-          key: native-ccache-v1-${{ matrix.distro }}-${{ runner.arch }}-${{ hashFiles('rust-local-stt/Cargo.toml', 'rust-local-stt/Cargo.lock', 'rust-local-stt/vendor/**', 'packaging/**/Containerfile', 'packaging/common/build.sh', 'scripts/release/native-packages.sh') }}-${{ needs.plan.outputs.commit }}
-          restore-keys: native-ccache-v1-${{ matrix.distro }}-${{ runner.arch }}-${{ hashFiles('rust-local-stt/Cargo.toml', 'rust-local-stt/Cargo.lock', 'rust-local-stt/vendor/**', 'packaging/**/Containerfile', 'packaging/common/build.sh', 'scripts/release/native-packages.sh') }}-
+          key: native-ccache-v1-${{ matrix.distro }}-${{ runner.arch }}-${{ hashFiles('rust-local-stt/Cargo.toml', 'rust-local-stt/Cargo.lock', 'rust-local-stt/vendor/**', 'packaging/**/Containerfile', 'packaging/arch/PKGBUILD.in', 'packaging/debian/build.sh', 'packaging/common/build.sh', 'scripts/release/native-packages.sh') }}-${{ needs.plan.outputs.commit }}
+          restore-keys: native-ccache-v1-${{ matrix.distro }}-${{ runner.arch }}-${{ hashFiles('rust-local-stt/Cargo.toml', 'rust-local-stt/Cargo.lock', 'rust-local-stt/vendor/**', 'packaging/**/Containerfile', 'packaging/arch/PKGBUILD.in', 'packaging/debian/build.sh', 'packaging/common/build.sh', 'scripts/release/native-packages.sh') }}-
       - name: Build and validate native package in disposable containers
         env:
           DISTRO: ${{ matrix.distro }}

@@ -34,10 +34,12 @@ prepare() {
 
 build() {
   cd "kwispr-@SOURCE_VERSION@"
-  bash packaging/common/build.sh build . "$srcdir/build"
+  # Keep source-to-build relative paths stable when the archive version changes.
+  # ccache normalizes /work paths relative to the compiler's working directory.
+  bash packaging/common/build.sh build . "$PWD/build"
 }
 
 package() {
   cd "kwispr-@SOURCE_VERSION@"
-  bash packaging/common/build.sh install . "$srcdir/build" "$pkgdir" '@SOURCE_VERSION@' pacman
+  bash packaging/common/build.sh install . "$PWD/build" "$pkgdir" '@SOURCE_VERSION@' pacman
 }
