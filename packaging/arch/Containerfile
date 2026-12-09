@@ -1,0 +1,13 @@
+# Arch Linux builder for kwispr-<version>-1-x86_64.pkg.tar.zst.
+# makepkg refuses to run as root, so builds run as the unprivileged "builder".
+FROM docker.io/library/archlinux:latest
+
+RUN pacman -Syu --noconfirm --needed --disable-download-timeout \
+    base-devel git \
+    cmake ninja extra-cmake-modules qt6-tools \
+    qt6-base kcoreaddons kdbusaddons kglobalaccel kstatusnotifieritem \
+    rust clang pkgconf vulkan-headers vulkan-icd-loader shaderc spirv-headers \
+    python ffmpeg curl jq wl-clipboard libnotify libpulse \
+  && pacman -Scc --noconfirm \
+  && useradd --create-home builder \
+  && install -d -o builder -g builder /work

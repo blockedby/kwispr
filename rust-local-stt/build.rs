@@ -25,9 +25,14 @@ fn stage_transcribe_runtime_libs() {
     }
 
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    // OUT_DIR is <profile>/build/<pkg>-<hash>/out with the classic layout and
+    // <profile>/build/<pkg>/<hash>/out with Cargo's newer build-dir layout, so
+    // locate the profile directory as the parent of the "build" ancestor
+    // instead of assuming a fixed depth.
     let destination = out_dir
         .ancestors()
-        .nth(3)
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
         .expect("Cargo target profile directory")
         .to_path_buf();
     std::fs::create_dir_all(&destination).expect("create target profile directory");

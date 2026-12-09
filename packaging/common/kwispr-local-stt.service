@@ -1,0 +1,13 @@
+[Unit]
+Description=Kwispr local speech-to-text server
+Documentation=https://github.com/blockedby/kwispr
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/kwispr/start-local-stt
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
