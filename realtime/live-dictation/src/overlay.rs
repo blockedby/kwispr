@@ -16,6 +16,8 @@ const MARGIN: f32 = 24.;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Status {
+    /// Nothing is drawn; used to warm the renderer up.
+    Blank,
     #[default]
     Listening,
     Finishing,
@@ -62,6 +64,9 @@ struct Overlay {
 impl Render for Overlay {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let view = self.view.borrow().clone();
+        if view.status == Status::Blank {
+            return div();
+        }
         let (dot, text, color, dim_from) = match view.status {
             Status::Error(message) => (0xff6b6bff, message, 0xffb4b4ff, None),
             status => {
@@ -217,6 +222,23 @@ impl Controller {
             }
         })
         .detach();
+    }
+
+    /// The first window initializes the GPU, which takes a few hundred
+    /// milliseconds. Doing that on an invisible one keeps the first press quick.
+    pub fn warm_up(&self, cx: &mut App) {
+        let blank = View {
+            status: Status::Blank,
+            ..Default::default()
+        };
+        self.show(blank, cx);
+    }
+
+    /// Drops the warm-up window unless something real has replaced it.
+    pub fn end_warm_up(&self, cx: &mut App) {
+        if self.view.borrow().status == Status::Blank {
+            self.hide(cx);
+        }
     }
 
     pub fn hide(&self, cx: &mut App) {

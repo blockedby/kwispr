@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::{StreamExt as _, channel::mpsc::UnboundedSender};
+use futures::{FutureExt as _, StreamExt as _, channel::mpsc::UnboundedSender};
 use gpui::{App, AsyncApp, QuitMode};
 use text_cleanup::clean;
 
@@ -300,6 +300,8 @@ impl Dictation {
     }
 }
 
+/// How long the invisible first window lives.
+const WARM_UP: Duration = Duration::from_millis(500);
 /// Marks a `MaxReached` input as the silent-source check.
 const WATCHDOG: u64 = 1 << 63;
 /// Marks a `Pasted` input as the error message timer.
@@ -377,9 +379,20 @@ pub fn run(config: Config, path: PathBuf, key: Hotkey) -> Result<(), String> {
                 model_ok: None,
                 shown: 0,
             };
+            dictation.overlay.warm_up(cx);
+            let warmed = cx.background_executor().timer(WARM_UP);
             cx.spawn(async move |cx| {
                 let server = server;
-                while let Some(event) = events.next().await {
+                let mut warmed = warmed.fuse();
+                loop {
+                    let event = futures::select! {
+                        event = events.next() => event,
+                        () = warmed => {
+                            cx.update(|cx| dictation.overlay.end_warm_up(cx));
+                            continue;
+                        }
+                    };
+                    let Some(event) = event else { break };
                     if matches!(event, Event::Quit) {
                         break;
                     }

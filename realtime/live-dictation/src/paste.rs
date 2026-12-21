@@ -117,6 +117,7 @@ impl Paster {
         // The text stays for a manual paste, this time as an ordinary entry.
         let keep = |message: &str| {
             let _ = clipboard.set(Selection::Clipboard, Some(text_contents(text, false)));
+            restore(clipboard, &saved[1..]);
             Err(message.to_string())
         };
         if let Some(modifiers) = &mut self.modifiers {
@@ -160,21 +161,26 @@ impl Paster {
             started.elapsed().as_millis()
         );
 
-        for (selection, previous) in saved {
-            // Something else was copied meanwhile: leave it alone.
-            if !matches!(clipboard.status(selection), Ok((true, _))) {
-                continue;
-            }
-            match previous {
-                Ok(previous) => clipboard
-                    .set(selection, previous.as_ref().map(hidden))
-                    .map_err(report)?,
-                Err(error) => {
-                    log::warn!("{selection:?} not restored: {error}");
-                }
-            }
-        }
+        restore(clipboard, &saved);
         Ok(())
+    }
+}
+
+type Saved = [(Selection, Result<Option<Contents>, String>)];
+
+fn restore(clipboard: &Clipboard, saved: &Saved) {
+    for (selection, previous) in saved {
+        // Something else was copied meanwhile: leave it alone.
+        if !matches!(clipboard.status(*selection), Ok((true, _))) {
+            continue;
+        }
+        let result = match previous {
+            Ok(previous) => clipboard.set(*selection, previous.as_ref().map(hidden)),
+            Err(error) => Err(format!("{selection:?} not restored: {error}")),
+        };
+        if let Err(error) = result {
+            log::warn!("{error}");
+        }
     }
 }
 

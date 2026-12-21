@@ -252,6 +252,7 @@ impl Owner {
             .get(&offer.id())
             .cloned()
             .unwrap_or_default();
+        let types = worth_keeping(types);
         let deadline = Instant::now() + READ_TIMEOUT;
         let mut budget = LIMIT;
         let mut contents = Vec::with_capacity(types.len());
@@ -289,6 +290,16 @@ impl Owner {
         slot.ours = source;
         slot.read = None;
     }
+}
+
+/// Qt offers a picture in dozens of formats converted on demand, and each EPS
+/// one takes about a second. They add nothing to the PNG next to them.
+fn worth_keeping(mut types: Vec<String>) -> Vec<String> {
+    let offers = |mime: &str| types.iter().any(|t| t == mime);
+    if offers("application/x-qt-image") && offers("image/png") {
+        types.retain(|t| !matches!(t.as_str(), "image/eps" | "image/epsf" | "image/epsi"));
+    }
+    types
 }
 
 fn pollfd(fd: i32) -> libc::pollfd {
@@ -417,5 +428,27 @@ impl Dispatch<ExtDataControlSourceV1, Selection> for State {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_converted_eps_is_left_out() {
+        let types = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let qt = types(&[
+            "application/x-qt-image",
+            "image/png",
+            "image/eps",
+            "image/bmp",
+        ]);
+        assert_eq!(
+            worth_keeping(qt),
+            types(&["application/x-qt-image", "image/png", "image/bmp"])
+        );
+        let drawing = types(&["image/eps", "image/png"]);
+        assert_eq!(worth_keeping(drawing.clone()), drawing);
     }
 }
