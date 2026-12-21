@@ -32,6 +32,10 @@ pub enum Event {
     /// Registration result of the hotkey.
     Hotkey(Result<(), String>),
     Switches(bool, Profanity),
+    /// The error shown as the overlay's change number so-and-so has had its time.
+    ErrorExpired(u64),
+    /// Time to check that the source of this dictation has delivered anything.
+    SilenceCheck(u64),
     Quit,
 }
 
@@ -61,13 +65,13 @@ struct Dictation {
 }
 
 impl Dictation {
-    fn after(&self, delay: Duration, input: Input, cx: &mut AsyncApp) {
+    fn after(&self, delay: Duration, event: Event, cx: &mut AsyncApp) {
         let sender = self.sender.clone();
         let timer = cx.background_executor().timer(delay);
         cx.background_executor()
             .spawn(async move {
                 timer.await;
-                let _ = sender.unbounded_send(Event::Input(input));
+                let _ = sender.unbounded_send(event);
             })
             .detach();
     }
@@ -86,19 +90,7 @@ impl Dictation {
     fn error(&mut self, message: String, cx: &mut AsyncApp) {
         log::warn!("shown to the user: {message}");
         self.show(View::error(message), cx);
-        let shown = self.shown;
-        let sender = self.sender.clone();
-        let timer = cx.background_executor().timer(ERROR_SHOWN);
-        cx.background_executor()
-            .spawn(async move {
-                timer.await;
-                // Sent as an event so that the check runs on the UI thread.
-                let _ = sender.unbounded_send(Event::Input(Input::Pasted {
-                    id: ERROR_TIMER,
-                    error: Some(shown.to_string()),
-                }));
-            })
-            .detach();
+        self.after(ERROR_SHOWN, Event::ErrorExpired(self.shown), cx);
     }
 
     fn cleaned(&self, status: Status) -> View {
@@ -133,16 +125,6 @@ impl Dictation {
     }
 
     fn input(&mut self, input: Input, cx: &mut AsyncApp) {
-        if let Input::Pasted {
-            id: ERROR_TIMER,
-            error,
-        } = &input
-        {
-            if error.as_deref() == Some(&self.shown.to_string()) {
-                self.hide(cx);
-            }
-            return;
-        }
         if !matches!(input, Input::Heard(_)) {
             log::info!("input {}", describe(&input));
         }
@@ -163,11 +145,11 @@ impl Dictation {
                 self.show(View::default(), cx);
                 self.start_capture(id, cx);
                 let max = Duration::from_secs(self.config.max_seconds);
-                self.after(max, Input::MaxReached(id), cx);
+                self.after(max, Event::Input(Input::MaxReached(id)), cx);
             }
             Effect::DelayStop(id) => {
                 let delay = Duration::from_millis(self.config.stop_delay_ms);
-                self.after(delay, Input::StopDelayElapsed(id), cx);
+                self.after(delay, Event::Input(Input::StopDelayElapsed(id)), cx);
                 let view = View {
                     status: Status::Finishing,
                     ..self.view.clone()
@@ -217,7 +199,7 @@ impl Dictation {
         match Capture::start(&self.config.audio_device, samples, end) {
             Ok(capture) => {
                 self.capture = Some((id, capture, heard));
-                self.after(SILENT_SOURCE, Input::MaxReached(WATCHDOG | id), cx);
+                self.after(SILENT_SOURCE, Event::SilenceCheck(id), cx);
             }
             Err(error) => {
                 log::error!("parec: {error}");
@@ -235,7 +217,7 @@ impl Dictation {
         }
     }
 
-    fn watchdog(&mut self, id: u64, cx: &mut AsyncApp) {
+    fn check_silence(&mut self, id: u64, cx: &mut AsyncApp) {
         if let Some((current, _, heard)) = &self.capture
             && *current == id
             && !heard.load(Ordering::SeqCst)
@@ -252,9 +234,6 @@ impl Dictation {
 
     fn event(&mut self, event: Event, cx: &mut AsyncApp) {
         match event {
-            Event::Input(Input::MaxReached(id)) if id & WATCHDOG != 0 => {
-                self.watchdog(id & !WATCHDOG, cx)
-            }
             Event::Input(input) => self.input(input, cx),
             Event::Recognizer(Output::Model(ok)) => {
                 self.model_ok = Some(ok);
@@ -295,6 +274,12 @@ impl Dictation {
                     log::error!("cannot save {}: {error}", self.path.display());
                 }
             }
+            Event::ErrorExpired(shown) => {
+                if shown == self.shown {
+                    self.hide(cx);
+                }
+            }
+            Event::SilenceCheck(id) => self.check_silence(id, cx),
             Event::Quit => {}
         }
     }
@@ -302,11 +287,6 @@ impl Dictation {
 
 /// How long the invisible first window lives.
 const WARM_UP: Duration = Duration::from_millis(500);
-/// Marks a `MaxReached` input as the silent-source check.
-const WATCHDOG: u64 = 1 << 63;
-/// Marks a `Pasted` input as the error message timer.
-const ERROR_TIMER: u64 = u64::MAX;
-
 /// For the log: never the recognized text.
 fn describe(input: &Input) -> String {
     match input {
