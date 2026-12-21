@@ -10,15 +10,11 @@ and the four ONNX graphs it names. ONNX Runtime is loaded at run time from
 
 ## Build and test
 
-From the repository root, with the Podman builder described in `AGENTS.md`
-(`--network host` is only needed behind a loopback proxy):
+It is a member of the `realtime/` workspace; from there:
 
 ```bash
-podman run --rm --network host \
-  -v "$PWD/realtime/speech-core":/work:Z \
-  -v "$HOME/.cache/kwispr-rt-asr/cargo":/cargo:Z -e CARGO_HOME=/cargo \
-  -v "$HOME/.cache/kwispr-rt-asr/target":/target:Z -e CARGO_TARGET_DIR=/target \
-  -w /work kwispr-local-stt-builder cargo test --release
+./build-in-podman.sh test --release -p speech-core
+./build-in-podman.sh build --release -p speech-core --example transcribe
 ```
 
 Tests need no model or ONNX Runtime.
