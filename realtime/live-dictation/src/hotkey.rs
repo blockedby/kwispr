@@ -49,6 +49,8 @@ fn listen(
     let action = [COMPONENT, ACTION, "Kwispr Live", "Диктовка"];
     // A QKeySequence is four ints.
     let sequence = (vec![key.code, 0, 0, 0],);
+    // A killed instance leaves its registration, which would count as taken.
+    let _: bool = accel.call("unregister", &(COMPONENT, ACTION))?;
     // Plasma 6 grants a key to a second component without a word, so ask first.
     let free: bool = accel.call("globalShortcutAvailable", &(&sequence, COMPONENT))?;
     let taken = format!("Клавиша {spec} занята другой программой");
