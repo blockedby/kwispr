@@ -1,0 +1,91 @@
+//! Single instance and `kwispr-live ctl`.
+
+use std::{
+    fs::File,
+    io::{BufRead as _, BufReader, Write as _},
+    os::unix::net::{UnixListener, UnixStream},
+    path::PathBuf,
+    time::Duration,
+};
+
+use crate::{
+    app::{Event, Sender},
+    state::Input,
+};
+
+pub const COMMANDS: [&str; 5] = ["start", "stop", "toggle", "cancel", "quit"];
+
+fn runtime_path(name: &str) -> Result<PathBuf, String> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(|dir| PathBuf::from(dir).join(name))
+        .ok_or_else(|| "XDG_RUNTIME_DIR is not set".into())
+}
+
+fn socket() -> Result<PathBuf, String> {
+    runtime_path("kwispr-live.sock")
+}
+
+fn event(command: &str) -> Option<Event> {
+    Some(match command {
+        "start" => Event::Input(Input::Start),
+        "stop" => Event::Input(Input::Stop),
+        "toggle" => Event::Input(Input::Toggle),
+        "cancel" => Event::Input(Input::Cancel),
+        "quit" => Event::Quit,
+        _ => return None,
+    })
+}
+
+/// Holds the single-instance lock while alive.
+pub struct Server {
+    _lock: File,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Ok(path) = socket() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+pub fn serve(sender: Sender) -> Result<Server, String> {
+    let lock = File::create(runtime_path("kwispr-live.lock")?).map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|_| "kwispr-live is already running".to_string())?;
+    // Holding the lock, a socket file can only be a leftover.
+    let path = socket()?;
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+            let mut line = String::new();
+            if BufReader::new(&stream).read_line(&mut line).is_ok()
+                && let Some(event) = event(line.trim())
+            {
+                let _ = sender.unbounded_send(event);
+                let _ = writeln!(stream, "ok");
+            }
+        }
+    });
+    Ok(Server { _lock: lock })
+}
+
+pub fn send(command: &str) -> Result<(), String> {
+    let mut stream =
+        UnixStream::connect(socket()?).map_err(|_| "kwispr-live is not running".to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|e| e.to_string())?;
+    writeln!(stream, "{command}").map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    BufReader::new(stream)
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    if answer.trim() == "ok" {
+        Ok(())
+    } else {
+        Err("no answer from kwispr-live".into())
+    }
+}

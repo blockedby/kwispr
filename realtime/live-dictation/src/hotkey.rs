@@ -1,0 +1,97 @@
+//! A global hotkey with press and release through KGlobalAccel (KDE only,
+//! silent registration).
+
+use std::time::Instant;
+
+use zbus::{
+    blocking::{Connection, Proxy},
+    zvariant::OwnedObjectPath,
+};
+
+use crate::{
+    app::{Event, Sender},
+    keys::Hotkey,
+    state::Input,
+};
+
+const COMPONENT: &str = "kwispr-live";
+const ACTION: &str = "dictate";
+
+fn accel(connection: &Connection) -> zbus::Result<Proxy<'static>> {
+    Proxy::new(
+        connection,
+        "org.kde.kglobalaccel",
+        "/kglobalaccel",
+        "org.kde.KGlobalAccel",
+    )
+}
+
+/// Registers the key and reports events until the process ends.
+pub fn spawn(spec: String, key: Hotkey, origin: Instant, sender: Sender) {
+    std::thread::spawn(move || {
+        if let Err(error) = listen(&spec, key, origin, &sender) {
+            log::error!("hotkey {spec}: {error}");
+            let _ = sender.unbounded_send(Event::Hotkey(Err(format!(
+                "Горячая клавиша {spec} недоступна"
+            ))));
+        }
+    });
+}
+
+fn listen(
+    spec: &str,
+    key: Hotkey,
+    origin: Instant,
+    sender: &Sender,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let connection = Connection::session()?;
+    let accel = accel(&connection)?;
+    let action = [COMPONENT, ACTION, "Kwispr Live", "Диктовка"];
+    accel.call_method("doRegister", &(&action[..],))?;
+    // A QKeySequence is four ints. Flags: SetPresent | NoAutoloading.
+    let keys = vec![(vec![key.code, 0, 0, 0],)];
+    let set: Vec<(Vec<i32>,)> = accel.call("setShortcutKeys", &(&action[..], keys, 6u32))?;
+    let granted = set.iter().any(|(sequence,)| sequence.contains(&key.code));
+    let path: OwnedObjectPath = accel.call("getComponent", &(COMPONENT,))?;
+    let component = Proxy::new(
+        &connection,
+        "org.kde.kglobalaccel",
+        path,
+        "org.kde.kglobalaccel.Component",
+    )?;
+    let signals = component.receive_all_signals()?;
+    if granted {
+        log::info!("hotkey {spec} registered");
+        let _ = sender.unbounded_send(Event::Hotkey(Ok(())));
+    } else {
+        log::error!("hotkey {spec} is taken: KGlobalAccel answered {set:?}");
+        let _ = sender.unbounded_send(Event::Hotkey(Err(format!(
+            "Клавиша {spec} занята другой программой"
+        ))));
+    }
+    for message in signals {
+        let header = message.header();
+        // Autorepeat arrives as globalShortcutRepeated and is ignored.
+        let input = match header.member().map(|m| m.as_str()) {
+            Some("globalShortcutPressed") => Input::KeyDown {
+                at: origin.elapsed(),
+            },
+            Some("globalShortcutReleased") => Input::KeyUp {
+                at: origin.elapsed(),
+            },
+            _ => continue,
+        };
+        let _ = sender.unbounded_send(Event::Input(input));
+    }
+    Err("KGlobalAccel stopped sending".into())
+}
+
+/// Leaves nothing behind in kglobalshortcutsrc: the config file holds the key.
+pub fn unregister() {
+    let result = Connection::session().and_then(|connection| {
+        accel(&connection)?.call::<_, _, bool>("unregister", &(COMPONENT, ACTION))
+    });
+    if let Err(error) = result {
+        log::warn!("could not unregister the hotkey: {error}");
+    }
+}

@@ -4,8 +4,6 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[workspace]
-
 [dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
 unicode-general-category = "1"
@@ -17,5 +15,3 @@ cuda = ["ort/cuda"]
 [dev-dependencies]
 serde_json = "1"
 
-[profile.release]
-debug = 1

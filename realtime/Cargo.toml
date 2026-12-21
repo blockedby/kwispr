@@ -1,0 +1,6 @@
+[workspace]
+members = ["live-dictation", "speech-core", "text-cleanup"]
+resolver = "3"
+
+[profile.release]
+strip = "symbols"
