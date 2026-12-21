@@ -23,6 +23,14 @@ impl Capture {
         mut on_samples: impl FnMut(Vec<f32>) + Send + 'static,
         on_end: impl FnOnce(bool) + Send + 'static,
     ) -> io::Result<Self> {
+        // PipeWire silently records from the default source when the named one
+        // does not exist, so look first.
+        if !device.is_empty() && !exists(device)? {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no audio source {device:?}"),
+            ));
+        }
         let mut command = Command::new("parec");
         command.args([
             "--raw",
@@ -83,8 +91,36 @@ impl Capture {
     }
 }
 
+fn exists(device: &str) -> io::Result<bool> {
+    let list = Command::new("pactl")
+        .args(["list", "short", "sources"])
+        .stderr(Stdio::null())
+        .output()?;
+    Ok(listed(&String::from_utf8_lossy(&list.stdout), device))
+}
+
+/// `pactl list short` lines start with the index and the name.
+fn listed(list: &str, device: &str) -> bool {
+    list.lines()
+        .any(|line| line.split('\t').take(2).any(|field| field == device))
+}
+
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_source_is_found_by_name_or_index() {
+        let list = "62\talsa_input.usb\tPipeWire\ts16le 1ch\tIDLE\n";
+        assert!(listed(list, "alsa_input.usb"));
+        assert!(listed(list, "62"));
+        assert!(!listed(list, "alsa_input"));
+        assert!(!listed(list, "PipeWire"));
     }
 }

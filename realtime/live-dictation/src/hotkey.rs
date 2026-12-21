@@ -47,11 +47,25 @@ fn listen(
     let connection = Connection::session()?;
     let accel = accel(&connection)?;
     let action = [COMPONENT, ACTION, "Kwispr Live", "Диктовка"];
+    // A QKeySequence is four ints.
+    let sequence = (vec![key.code, 0, 0, 0],);
+    // Plasma 6 grants a key to a second component without a word, so ask first.
+    let free: bool = accel.call("globalShortcutAvailable", &(&sequence, COMPONENT))?;
+    let taken = format!("Клавиша {spec} занята другой программой");
+    if !free {
+        log::error!("hotkey {spec} belongs to another component; not registered");
+        let _ = sender.unbounded_send(Event::Hotkey(Err(taken)));
+        return Ok(());
+    }
     accel.call_method("doRegister", &(&action[..],))?;
-    // A QKeySequence is four ints. Flags: SetPresent | NoAutoloading.
-    let keys = vec![(vec![key.code, 0, 0, 0],)];
-    let set: Vec<(Vec<i32>,)> = accel.call("setShortcutKeys", &(&action[..], keys, 6u32))?;
-    let granted = set.iter().any(|(sequence,)| sequence.contains(&key.code));
+    // Flags: SetPresent | NoAutoloading.
+    let set: Vec<(Vec<i32>,)> =
+        accel.call("setShortcutKeys", &(&action[..], vec![sequence], 6u32))?;
+    if !set.iter().any(|(keys,)| keys.contains(&key.code)) {
+        log::error!("hotkey {spec} refused: KGlobalAccel answered {set:?}");
+        let _ = sender.unbounded_send(Event::Hotkey(Err(taken)));
+        return Ok(());
+    }
     let path: OwnedObjectPath = accel.call("getComponent", &(COMPONENT,))?;
     let component = Proxy::new(
         &connection,
@@ -60,15 +74,8 @@ fn listen(
         "org.kde.kglobalaccel.Component",
     )?;
     let signals = component.receive_all_signals()?;
-    if granted {
-        log::info!("hotkey {spec} registered");
-        let _ = sender.unbounded_send(Event::Hotkey(Ok(())));
-    } else {
-        log::error!("hotkey {spec} is taken: KGlobalAccel answered {set:?}");
-        let _ = sender.unbounded_send(Event::Hotkey(Err(format!(
-            "Клавиша {spec} занята другой программой"
-        ))));
-    }
+    log::info!("hotkey {spec} registered");
+    let _ = sender.unbounded_send(Event::Hotkey(Ok(())));
     for message in signals {
         let header = message.header();
         // Autorepeat arrives as globalShortcutRepeated and is ignored.
