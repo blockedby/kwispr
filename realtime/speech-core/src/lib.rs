@@ -1,0 +1,116 @@
+//! Streaming speech recognition: push 16 kHz mono audio, receive caption events.
+//!
+//! [`StreamingSession`] is model independent. [`publication`] holds the rules that turn a
+//! growing token ledger into partial and final captions; [`gigaam`] is the first model.
+
+pub mod gigaam;
+pub mod publication;
+
+use std::path::PathBuf;
+
+/// The only input rate sessions accept.
+pub const SAMPLE_RATE: u32 = 16_000;
+
+/// Approximate interval of one emitted word, derived from token emission frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Word {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// Identifies a caption across revisions. `generation` grows on every reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SegmentId {
+    pub generation: u32,
+    pub index: u32,
+}
+
+/// Times are relative to the first sample pushed after creation or reset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transcript {
+    pub segment: SegmentId,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    pub words: Vec<Word>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Replaces any earlier partial with the same segment id.
+    Partial(Transcript),
+    /// Last revision of the segment.
+    Final(Transcript),
+}
+
+#[derive(Debug)]
+pub enum Error {
+    /// The caller passed something unusable; the session is unchanged.
+    InvalidInput(String),
+    /// `push` after `finish` without `reset`.
+    Finished,
+    /// Model files or description are unusable.
+    Model(String),
+    /// Inference failed; `reset` before reuse.
+    Runtime(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::InvalidInput(m) => write!(f, "invalid input: {m}"),
+            Error::Finished => write!(f, "stream already finished; reset the session"),
+            Error::Model(m) => write!(f, "model: {m}"),
+            Error::Runtime(m) => write!(f, "inference: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// One serialized recognition stream.
+pub trait StreamingSession: Send {
+    /// Feeds the next contiguous mono samples at [`SAMPLE_RATE`], any length.
+    fn push(&mut self, samples: &[f32]) -> Result<Vec<Event>>;
+    /// Flushes the tail (the key was released). Further calls return nothing until `reset`.
+    fn finish(&mut self) -> Result<Vec<Event>>;
+    /// Drops all stream state; loaded model weights stay.
+    fn reset(&mut self);
+}
+
+/// Where inference runs. CUDA needs the `cuda` cargo feature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Device {
+    #[default]
+    Cpu,
+    Cuda {
+        device_id: i32,
+        /// `false` keeps the small helper networks on CPU and offloads only the main one.
+        all_networks: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelDescription {
+    /// Model family, for example [`gigaam::FAMILY`].
+    pub family: String,
+    pub directory: PathBuf,
+    /// CPU threads for the main network.
+    pub threads: usize,
+    pub device: Device,
+    /// If set, ONNX Runtime writes node-level profiles with this file prefix.
+    pub profile_prefix: Option<PathBuf>,
+}
+
+/// Loads the described model and returns a fresh stream.
+pub fn create_session(description: &ModelDescription) -> Result<Box<dyn StreamingSession>> {
+    match description.family.as_str() {
+        gigaam::FAMILY => Ok(Box::new(publication::Publisher::new(gigaam::Engine::load(
+            description,
+        )?))),
+        other => Err(Error::Model(format!("unknown model family {other:?}"))),
+    }
+}
