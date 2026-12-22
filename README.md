@@ -35,7 +35,7 @@ Releases also ship system-wide Arch Linux (`.pkg.tar.zst`) and Debian 13 (`.deb`
 
 It can also give local speech recognition to other programs, through an OpenAI-compatible URL, and to AI agents, through MCP. Both are off until you switch them on.
 
-It is part of the Arch package: start **Kwispr Live** from the menu. Debian 13 has an older Plasma and cannot run it. To build it from a checkout, run `realtime/scripts/setup-dev.sh`. See [its documentation](realtime/live-dictation/README.md).
+It is part of the Arch package. `./install.sh` and updates of a source install build and install it too, on x86_64 with KDE Plasma 6.4 or newer on Wayland; `--with-live` and `--without-live` decide instead. The build takes 15 minutes or more the first time. Start **Kwispr Live** from the menu. It needs `ydotool` to paste automatically (`./setup.sh` installs it). Debian 13 has an older Plasma and cannot run it. See [its documentation](realtime/live-dictation/README.md).
 
 ## Local transcription
 
@@ -139,6 +139,8 @@ How an update is installed depends on `<prefix>/share/kwispr/install.json`:
   and models are kept. An install recorded with `--build-backend existing`
   uses `auto` for updates, since the new source archive has no prebuilt artifacts.
   Add `--allow-package-install` if a native build needs missing Arch packages.
+  [Kwispr Live](#live-dictation-kwispr-live) is updated too. If building it fails,
+  the rest is still updated, the old copy stays and the next update tries again.
 
 The Podman build wrappers (including source updates) automatically use host
 networking for build and run when an exported `http_proxy`, `https_proxy`,
