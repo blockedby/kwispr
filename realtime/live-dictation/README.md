@@ -20,8 +20,8 @@ realtime/scripts/setup-dev.sh                        # or with /path/to/gigaam-v
 The script builds, downloads ONNX Runtime 1.32.0 (checked by SHA-256; `ORT_TGZ=file` skips
 the download) and installs:
 
-- the app, `kwispr-engine` with its libraries (`lib/engine`, built from the sources vendored
-  in `rust-local-stt`), ONNX Runtime, the given model (checked by SHA-256) and the font licence
+- the app, `kwispr-engine` with its libraries (`lib/engine`, built from the
+  crates.io `transcribe-cpp` 0.6.0), ONNX Runtime, the given model (checked by SHA-256) and the font licence
   into `~/.local/share/kwispr-live`;
 - the menu entry `~/.local/share/applications/org.kwispr.Live.desktop` ("Kwispr Live") and
   its icon `~/.local/share/icons/hicolor/scalable/apps/kwispr-live.svg`.
@@ -47,16 +47,18 @@ kwispr-live [--full-speed] [--model ID] --wav file.wav...   # 16 kHz mono PCM16
 
 ## Models
 
-The catalogue is `catalog.json`: GigaAM-v4 and every model of `models/local-stt-catalog.json`
-that knows Russian, pinned by revision and SHA-256.
+The catalogue is `catalog.json`: the live GigaAM-v4, the full GigaAM-v4 and every model of
+`models/local-stt-catalog.json` that knows Russian, pinned by revision and SHA-256. The full
+GigaAM-v4 is not in the shared catalogue: the older KWispr's engine cannot run it.
 
 | Model | Text | Download | Runs on |
 | --- | --- | --- | --- |
 | GigaAM-v4 (default) | while speaking | 251 MB | processor |
 | Nemotron 3.5 Streaming | while speaking | 751 MB | GPU |
 | Voxtral Realtime | while speaking | 3.3 GB | GPU, about 6 GB of its memory |
-| Whisper large-v3-turbo, Qwen3-ASR 1.7B, Parakeet TDT v3, GigaAM-v3 e2e | after release | 0.3–1.5 GB | GPU |
-| twelve more under «Ещё модели» | after release | 46 MB–1.2 GB | GPU |
+| GigaAM-v4 полная (Russian and English, the whole recording at once) | after release | 255 MB | GPU or processor |
+| Whisper large-v3-turbo, Qwen3-ASR 1.7B, Parakeet TDT v3 | after release | 0.7–1.5 GB | GPU |
+| thirteen more under «Ещё модели» | after release | 46 MB–1.2 GB | GPU |
 
 - **Where.** GigaAM-v4 is in `~/.local/share/kwispr-live/model`; GGUF files are in
   `~/.local/share/kwispr/models` (`KWISPR_MODEL_DIR`, `XDG_DATA_HOME`), as `kwispr-models.py`
