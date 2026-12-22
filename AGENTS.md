@@ -77,7 +77,7 @@ podman run "${podman_network_args[@]}" --rm -v "$PWD":/work:Z \
 
 ### What CI covers
 
-CI runs on every pull request. It skips the KDE and Rust jobs when nothing they depend on changed, so a skipped job is not a passed one. Native packages are built only for releases and manual candidates. See [docs/releases.md](docs/releases.md#continuous-integration).
+CI runs on every pull request. It skips the KDE, realtime and Rust jobs when nothing they depend on changed, so a skipped job is not a passed one. Native packages are built only for releases and manual candidates. See [docs/releases.md](docs/releases.md#continuous-integration).
 
 ## Reporting
 

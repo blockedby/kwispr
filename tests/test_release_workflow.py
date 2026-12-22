@@ -363,6 +363,17 @@ class WorkflowWiringTest(unittest.TestCase):
         self.assertEqual(text.count('cargo test --locked'), 1)
         self.assertNotIn('podman run', text)
 
+    def test_realtime_ci_covers_both_feature_sets_without_pr_cache_export(self):
+        text = self.read('ci.yml').split('\n  realtime:\n', 1)[1].split('\n  rust:\n', 1)[0]
+        self.assertIn('ref: ${{ inputs.ref || github.sha }}', text)
+        self.assertIn('cache-from: type=gha,scope=realtime-deps', text)
+        self.assertIn("inputs.ref == '' && (github.event_name == 'push' && github.ref == 'refs/heads/main'", text)
+        self.assertNotIn("github.event_name == 'pull_request'", text)
+        self.assertIn('-v "$PWD":/repo:ro', text)
+        for command in ('cargo fmt --check', 'cargo test --locked', 'cargo clippy --locked --all-targets'):
+            self.assertIn(command, text)
+        self.assertEqual(text.count('--features speech-core/transcribe-cpp'), 2)
+
     def test_native_compiler_caches_are_isolated_by_distro_and_dependencies(self):
         for workflow in ('release.yml', 'native-packages.yml'):
             text = self.read(workflow)

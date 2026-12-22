@@ -15,7 +15,7 @@
 
 ## Checks
 
-CI does not cover this directory yet, so run all of these:
+CI runs these too (the `realtime` job, see [docs/releases.md](../docs/releases.md#continuous-integration)). Run all of them before committing:
 
 ```bash
 cd realtime
