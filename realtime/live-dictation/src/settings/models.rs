@@ -513,11 +513,8 @@ impl Settings {
         for row in rows.iter().filter(|r| Some(&r.id) == current.as_ref()) {
             push(self, &mut list, row, cx);
         }
-        // In use, it leads the list like a model in use.
-        let api = self.state.config.remote.enabled;
-        if api {
-            list.insert(0, self.api_row(colors, cx).into_any_element());
-        }
+        // Beside the model in use, or in its place when it is the choice.
+        list.push(self.api_row(colors, cx).into_any_element());
         for (live, title) in [(true, "ТЕКСТ СРАЗУ"), (false, "ТЕКСТ ПОСЛЕ ОТПУСКАНИЯ")]
         {
             let section: Vec<_> = rows
@@ -531,9 +528,6 @@ impl Settings {
             for row in section {
                 push(self, &mut list, row, cx);
             }
-        }
-        if !api {
-            list.push(self.api_row(colors, cx).into_any_element());
         }
         // What is installed or being fetched is never folded away.
         let more: Vec<_> = rows
