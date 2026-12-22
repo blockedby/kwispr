@@ -8,7 +8,7 @@ use crate::service::tests::{Rig, rig};
 
 fn start(name: &str) -> (Server, Rig) {
     let rig = rig(name, Duration::from_secs(60));
-    let server = Server::start(0, rig.service.clone()).unwrap();
+    let server = Server::start(0, None, rig.service.clone()).unwrap();
     (server, rig)
 }
 
@@ -183,6 +183,7 @@ fn wanted(url: bool, port: u16, mcp: bool, socket: Option<&Path>) -> Wanted<'_> 
     Wanted {
         url,
         port,
+        key: None,
         mcp,
         socket,
     }
@@ -269,7 +270,7 @@ fn a_port_is_changed_while_running_and_a_busy_one_loses_nothing() {
 
     let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let busy = taken.local_addr().unwrap().port();
-    assert!(!access.change_port(true, busy, &rig.service));
+    assert!(!access.change_port(true, busy, None, &rig.service));
     let refused = access.refused().unwrap();
     assert_eq!(refused.port, busy);
     assert_eq!(refused.why, format!("Порт {busy} занят другой программой."));
@@ -277,13 +278,107 @@ fn a_port_is_changed_while_running_and_a_busy_one_loses_nothing() {
     assert!(answers_tcp(old) && answers_socket(&path));
 
     let new = free();
-    assert!(access.change_port(true, new, &rig.service));
+    assert!(access.change_port(true, new, None, &rig.service));
     access.keep(wanted(true, new, true, Some(&path)), &rig.service);
     assert_eq!((access.refused(), access.error()), (None, None));
     assert!(answers_tcp(new) && answers_socket(&path));
     // With the URL off a port is only checked.
     access.keep(wanted(false, new, true, Some(&path)), &rig.service);
-    assert!(!access.change_port(false, busy, &rig.service));
-    assert!(access.change_port(false, free(), &rig.service));
+    assert!(!access.change_port(false, busy, None, &rig.service));
+    assert!(access.change_port(false, free(), None, &rig.service));
     assert!(answers_socket(&path));
+}
+
+fn head_of(headers: &[(&str, &str)]) -> Head {
+    Head {
+        method: "GET".into(),
+        path: "/health".into(),
+        headers: (headers.iter())
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+#[test]
+fn who_needs_a_key_is_told_by_the_address_of_the_connection() {
+    let local: IpAddr = Ipv4Addr::LOCALHOST.into();
+    let other: IpAddr = Ipv4Addr::new(192, 168, 1, 7).into();
+    let here: IpAddr = Ipv4Addr::new(192, 168, 1, 2).into();
+    let status = |headers: &[(&str, &str)], ends| {
+        check_source(&head_of(headers), 19660, Some("kw-right"), ends)
+            .map_or_else(|refusal| refusal.status, |()| 200)
+    };
+    let host = ("Host", "192.168.1.2:19660");
+    let key = ("Authorization", "Bearer kw-right");
+    assert_eq!(status(&[host], (other, here)), 401);
+    assert_eq!(
+        status(&[host, ("Authorization", "Bearer kw-wrong")], (other, here)),
+        401
+    );
+    assert_eq!(
+        status(&[host, ("Authorization", "kw-right")], (other, here)),
+        401
+    );
+    assert_eq!(status(&[host, key, key], (other, here)), 401);
+    assert_eq!(status(&[host, key], (other, here)), 200);
+    // A `Host` that claims this computer changes nothing.
+    assert_eq!(status(&[("Host", "127.0.0.1")], (other, here)), 401);
+    assert_eq!(status(&[("Host", "127.0.0.1"), key], (other, here)), 403);
+    assert_eq!(status(&[("Host", "evil.example"), key], (other, here)), 403);
+    assert_eq!(
+        status(
+            &[host, key, ("Origin", "http://evil.example")],
+            (other, here)
+        ),
+        403
+    );
+    assert_eq!(
+        status(
+            &[host, key, ("Origin", "http://192.168.1.2:19660")],
+            (other, here)
+        ),
+        200
+    );
+    assert_eq!(status(&[("Host", "localhost:19660")], (local, local)), 200);
+    assert_eq!(status(&[("Host", "192.168.1.2")], (local, local)), 403);
+}
+
+#[test]
+fn switching_back_to_this_computer_closes_the_network() {
+    // A machine without a network has nothing to try this on.
+    let Some((_, ip)) = lan::interfaces().into_iter().next() else {
+        return;
+    };
+    let rig = rig("lan", Duration::from_secs(60));
+    let port = free();
+    let mut access = Access::default();
+    let open = |key| Wanted {
+        key,
+        ..url_only(port)
+    };
+    let ask = |to: Ipv4Addr, headers: String| {
+        let mut stream = TcpStream::connect((to, port)).ok()?;
+        let request = format!("GET /health HTTP/1.1\r\nHost: {to}:{port}\r\n{headers}\r\n");
+        stream.write_all(request.as_bytes()).ok()?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).ok()?;
+        answer.get(9..12)?.parse::<u16>().ok()
+    };
+    let bearer = |key: &str| format!("Authorization: Bearer {key}\r\n");
+
+    access.keep(open(Some("kw-test")), &rig.service);
+    assert_eq!(access.error(), None);
+    assert_eq!(ask(ip, String::new()), Some(401));
+    assert_eq!(ask(ip, bearer("kw-nope")), Some(401));
+    assert_eq!(ask(ip, bearer("kw-test")), Some(200));
+    assert_eq!(ask(Ipv4Addr::LOCALHOST, String::new()), Some(200));
+    // A new key takes over at once.
+    access.keep(open(Some("kw-next")), &rig.service);
+    assert_eq!(ask(ip, bearer("kw-test")), Some(401));
+    assert_eq!(ask(ip, bearer("kw-next")), Some(200));
+
+    access.keep(open(None), &rig.service);
+    assert_eq!(access.error(), None);
+    assert_eq!(ask(ip, bearer("kw-next")), None);
+    assert_eq!(ask(Ipv4Addr::LOCALHOST, String::new()), Some(200));
 }

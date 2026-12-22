@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::controls::Segment;
 use super::*;
 use crate::http;
 use gpui::{ClipboardItem, Focusable as _};
@@ -84,37 +85,41 @@ impl Settings {
 
     /// Brings the focused part of the page into view.
     pub(super) fn scroll_access(&self, focused: Option<&SharedString>, window: &Window, cx: &App) {
-        let mcp = focused.is_some_and(|id| id.starts_with("mcp-") || *id == "access-mcp");
-        if mcp {
-            self.access_scroll.scroll_to_item(1);
-        } else if focused.is_some() || self.port_focused(window, cx) {
-            self.access_scroll.scroll_to_item(0);
-        }
+        let lan = usize::from(self.state.config.api_lan);
+        let card = match focused {
+            _ if self.port_focused(window, cx) => 0,
+            Some(id) if id.starts_with("lan-") => lan,
+            Some(id) if id.starts_with("mcp-") || *id == "access-mcp" => 1 + lan,
+            Some(_) => 0,
+            None => return,
+        };
+        self.access_scroll.scroll_to_item(card);
     }
 
     /// A button that puts `text` in the clipboard and says that it has.
     fn copier(
         &mut self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         label: &'static str,
         text: String,
         colors: Palette,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let label = if self.copied == Some(id) {
+        let id: SharedString = id.into();
+        let label = if self.copied.as_ref() == Some(&id) {
             "Скопировано ✓"
         } else {
             label
         };
         self.button(
-            id.into(),
+            id.to_string(),
             label,
             Look::Plain,
             colors,
             cx,
             move |this, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                this.copied = Some(id);
+                this.copied = Some(id.clone());
             },
         )
     }
@@ -221,6 +226,10 @@ impl Settings {
         let status = match &self.state.api_error {
             _ if !on => ("Выключен".to_string(), false),
             Some(error) => (error.clone(), true),
+            None if self.state.config.api_lan => (
+                "Работает на этом компьютере и в локальной сети".to_string(),
+                false,
+            ),
             None => ("Работает на этом компьютере".to_string(), false),
         };
         let instead = self.state.port_instead.filter(|_| on);
@@ -285,7 +294,22 @@ impl Settings {
             Some(model) => format!("Сейчас на запросы отвечает модель {model}."),
             None => "Модель не установлена: скачайте её на странице «Модели».".into(),
         };
+        let lan = self.state.config.api_lan;
+        let reach = [
+            (false, "Только этот компьютер", 184.),
+            (true, "Локальная сеть", 136.),
+        ]
+        .into_iter()
+        .map(|(value, label, width)| Segment {
+            label,
+            width,
+            change: Change::ApiLan(value),
+            selected: value == lan,
+        })
+        .collect();
+        let reach = div().flex().child(self.pill("reach", reach, colors, cx));
         section
+            .child(reach)
             .child(address)
             .child(row)
             .children(problem.map(|text| note(colors.accent_text, text)))
@@ -294,6 +318,87 @@ impl Settings {
                 "Если сменить порт, в уже настроенных программах укажите новый адрес.",
             ))
             .child(note(colors.muted, answers))
+    }
+
+    /// What another device needs: an address and the key.
+    fn network_section(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.state.config.api_lan {
+            return None;
+        }
+        let port = self.state.config.api_port;
+        let mut card = div()
+            .mx(px(SIDE))
+            .mb(px(GAP))
+            .p(px(CARD_PADDING))
+            .rounded(px(14.))
+            .bg(colors.surface)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .line_height(px(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("С другого устройства"),
+            );
+        let addresses = self.state.lan_addresses.clone();
+        if addresses.is_empty() {
+            card = card.child(note(
+                colors.accent_text,
+                "Сеть не найдена: подключите компьютер к домашней сети.",
+            ));
+        }
+        for (index, ip) in addresses.into_iter().enumerate() {
+            let url = format!("http://{ip}:{port}/v1");
+            let copy = self.copier(
+                format!("lan-address-{index}"),
+                "Копировать",
+                url.clone(),
+                colors,
+                cx,
+            );
+            card = card.child(self.value_row(url, copy, colors));
+        }
+        let key = self.state.config.api_key.clone();
+        let copy = self.copier("lan-copy-key", "Копировать", key.clone(), colors, cx);
+        let renew = self.button(
+            "lan-new-key".into(),
+            "Новый ключ",
+            Look::Quiet,
+            colors,
+            cx,
+            |this, _, _| {
+                this.copied = None;
+                this.send(Event::NewApiKey);
+            },
+        );
+        let key = self.value_row(key, copy, colors);
+        let caption = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(note(
+                colors.muted,
+                "Ключ: в программах OpenAI впишите его как API key.",
+            ))
+            .child(renew);
+        Some(
+            card.child(caption)
+                .child(key)
+                .child(note(
+                    colors.text,
+                    "Любой в этой сети, у кого есть ключ, может присылать записи на распознавание. \
+                 Соединение не шифруется.",
+                ))
+                .child(note(
+                    colors.muted,
+                    format!(
+                        "Если не подключается, проверьте, не закрыт ли порт {port} брандмауэром."
+                    ),
+                )),
+        )
     }
 
     fn mcp_section(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -349,9 +454,10 @@ impl Settings {
         let header = page_header(back, "Доступ для программ");
         // In the order Tab goes through them.
         let url = self.url_section(colors, cx);
+        let network = self.network_section(colors, cx);
         let mcp = self.mcp_section(colors, cx);
         let clients = self.clients_section(colors, cx);
-        let blocks = [Some(url), Some(mcp), clients];
+        let blocks = [Some(url), network, Some(mcp), clients];
         let scroll = div()
             .id("access")
             .size_full()

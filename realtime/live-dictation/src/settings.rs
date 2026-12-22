@@ -123,6 +123,8 @@ pub struct State {
     pub port_instead: Option<u16>,
     /// The name of the model that answers requests from other programs.
     pub answers: Option<String>,
+    /// Where other devices find the URL; empty unless the network is chosen.
+    pub lan_addresses: Vec<std::net::Ipv4Addr>,
     /// Why the live model is not on the chosen card.
     pub note: Option<String>,
 }
@@ -169,7 +171,7 @@ pub struct Settings {
     port: Entity<Field>,
     port_problem: Option<&'static str>,
     /// The copy button pressed last.
-    copied: Option<&'static str>,
+    copied: Option<SharedString>,
     /// The word whose removal waits for a yes.
     removing: Option<usize>,
     /// What dictation would do with the settings as chosen.

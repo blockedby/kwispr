@@ -20,6 +20,9 @@ pub enum Change {
     /// Recognition for other programs.
     Api(bool),
     ApiPort(u16),
+    /// The URL is open to the local network.
+    ApiLan(bool),
+    ApiKey(String),
     /// Recognition for AI agents.
     Mcp(bool),
     /// Where GGUF models run.
@@ -43,6 +46,8 @@ impl Change {
             Self::Refine(value) => config.refine = value,
             Self::Api(value) => config.api = value,
             Self::ApiPort(value) => config.api_port = value,
+            Self::ApiLan(value) => config.api_lan = value,
+            Self::ApiKey(value) => config.api_key = value,
             Self::Mcp(value) => config.mcp = value,
             Self::Compute(value) => config.compute = value,
             Self::Words(value) => config.words = value,

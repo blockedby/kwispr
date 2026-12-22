@@ -14,6 +14,7 @@ mod http;
 mod instance;
 mod keys;
 mod keystate;
+mod lan;
 mod mcp;
 mod models;
 mod options;

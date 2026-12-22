@@ -210,6 +210,23 @@ only. The port can be changed on the page (1024–65535). A busy port is refused
 offered, and the old address keeps working; programs already set up need the new address. The
 page also shows which model answers.
 
+«Кто может подключаться» is «Только этот компьютер» by default. «Локальная сеть» listens on
+all IPv4 addresses, so that a phone or another computer can use the URL:
+
+- Requests from other addresses need `Authorization: Bearer KEY`, which OpenAI clients send
+  as the API key. The key is made when the network is first chosen; the page shows it, copies
+  it and replaces it. Requests to `127.0.0.1` still need none, and this is told by the address
+  of the connection, not by a header. A request to the computer's network address needs the
+  key even from the computer itself.
+- The page lists the addresses of network cards (and Tailscale), not those of containers,
+  virtual machines or other tunnels. `Host` must be the address the request came to.
+- **The connection is not encrypted**, and anyone on the network who has the key can send
+  recordings. Use it on a network you trust. A firewall may block the port; the app does not
+  touch it.
+- The key is kept in the config file, which only its owner can read then.
+
+MCP stays on this computer whatever is chosen.
+
 ```bash
 curl http://127.0.0.1:19660/v1/audio/transcriptions -F file=@speech.ogg -F response_format=text
 ```
@@ -217,7 +234,7 @@ curl http://127.0.0.1:19660/v1/audio/transcriptions -F file=@speech.ogg -F respo
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="http://127.0.0.1:19660/v1", api_key="local")  # the key is not checked
+client = OpenAI(base_url="http://127.0.0.1:19660/v1", api_key="local")  # not checked locally
 with open("speech.wav", "rb") as audio:
     print(client.audio.transcriptions.create(model="whisper-1", file=audio).text)
 ```
@@ -236,8 +253,8 @@ with open("speech.wav", "rb") as audio:
   and a request 100 MB. A long one is recognized in pieces cut at quiet places.
 - Dictation goes first: requests wait while one runs. The service keeps a model of its own,
   unloaded after 5 idle minutes. Four requests at once; the next gets `429`.
-- Web pages are refused (`Origin`, `Host`, no CORS headers). There is no key: any program or
-  user of this computer can connect. Neither audio nor text is kept or logged.
+- Web pages are refused (`Origin`, `Host`, no CORS headers). On this computer there is no key: any program or
+  user of it can connect. Neither audio nor text is kept or logged.
 
 ## For AI agents (MCP)
 
@@ -307,6 +324,8 @@ the window is opened or focused. `config.env` is never written; of it, only `KWI
 | `compute` | `""` | [Where models run](#where-models-run); the window writes it. |
 | `api` | `false` | The local URL; the window writes it. |
 | `api_port` | `19660` | Its port; the window writes it. |
+| `api_lan` | `false` | The URL is open to the local network; the window writes it. |
+| `api_key` | `""` | The key for it; the window makes it. `--print-config` hides it. |
 | `mcp` | `false` | MCP for AI agents; the window writes it. |
 | `models_directory` | `~/.local/share/kwispr/models` | GGUF models. |
 | `engine` | `""` | `kwispr-engine`; empty is the one beside the app. |

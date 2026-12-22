@@ -624,7 +624,9 @@ impl Settings {
             || config.mcp && self.state.mcp_error.is_some();
         let (state, on) = match (config.api, config.mcp) {
             _ if busy => ("Не работает", true),
+            (true, true) if config.api_lan => ("Сеть и MCP", true),
             (true, true) => ("URL и MCP", true),
+            (true, false) if config.api_lan => ("URL в сети", true),
             (true, false) => ("URL", true),
             (false, true) => ("MCP", true),
             (false, false) => ("Выключен", false),

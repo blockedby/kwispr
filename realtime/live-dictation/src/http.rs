@@ -1,13 +1,14 @@
-//! The OpenAI-compatible face of the recognition service, on this computer only. Any web
-//! page can send requests to localhost, so a request with another `Host` or a foreign
-//! `Origin` is refused and no CORS header is ever sent. Neither audio nor text is logged.
+//! The OpenAI-compatible face of the recognition service: on this computer, or if the user
+//! says so on the local network with a key. Any web page can send requests to localhost, so
+//! a request with another `Host` or a foreign `Origin` is refused and no CORS header is ever
+//! sent. Neither audio, text nor the key is logged.
 
 #[cfg(test)]
 mod tests;
 
 use std::{
     io,
-    net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     os::unix::{
         fs::{FileTypeExt as _, PermissionsExt as _},
         net::{UnixListener, UnixStream},
@@ -24,7 +25,7 @@ use std::{
 use serde_json::json;
 
 use crate::{
-    instance,
+    instance, lan,
     service::{self, Service, audio},
 };
 
@@ -32,6 +33,9 @@ const MAX_HEAD: usize = 16 << 10;
 /// About 50 minutes of 16 kHz mono WAV, more than the length limit.
 const MAX_BODY: usize = 100 << 20;
 const CONNECTIONS: usize = 16;
+const KEPT_FOR_LOCAL: usize = 4;
+/// How much of a refused request is read before the connection is closed.
+const REFUSED: usize = 64 << 10;
 /// For one read or write, and for receiving a whole request.
 const STALL: Duration = Duration::from_secs(10);
 const RECEIVE: Duration = Duration::from_secs(60);
@@ -40,10 +44,12 @@ const RECEIVE: Duration = Duration::from_secs(60);
 trait Stream: io::Read + io::Write + Send + 'static {
     fn limit(&self, read: Duration, write: Option<Duration>);
     fn close_write(&self);
+    /// The other end and this one; `None` for a Unix socket.
+    fn ends(&self) -> Option<(IpAddr, IpAddr)>;
 }
 
 macro_rules! stream {
-    ($kind:ty) => {
+    ($kind:ty, $ends:expr) => {
         impl Stream for $kind {
             fn limit(&self, read: Duration, write: Option<Duration>) {
                 let _ = self.set_read_timeout(Some(read));
@@ -55,18 +61,28 @@ macro_rules! stream {
             fn close_write(&self) {
                 let _ = self.shutdown(Shutdown::Write);
             }
+
+            fn ends(&self) -> Option<(IpAddr, IpAddr)> {
+                $ends(self)
+            }
         }
     };
 }
 
-stream!(TcpStream);
-stream!(UnixStream);
+stream!(TcpStream, |s: &TcpStream| {
+    // A connection whose ends are unknown is treated as one from nowhere.
+    let nowhere = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+    let ip = |a: io::Result<SocketAddr>| a.map_or(nowhere, |a| a.ip().to_canonical());
+    Some((ip(s.peer_addr()), ip(s.local_addr())))
+});
+stream!(UnixStream, |_: &UnixStream| None);
 
 /// Who may have sent a request.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Source {
-    /// Over TCP to this port: a web page can get there too.
-    Port(u16),
+    /// Over TCP to this port: a web page can get there too. With a key, other computers
+    /// are listened to.
+    Port(u16, Option<Arc<str>>),
     /// Over the private socket: only the user's own programs.
     Socket,
 }
@@ -114,12 +130,16 @@ impl Drop for Listening {
 /// Listens on the port until dropped.
 pub struct Server {
     pub port: u16,
+    /// Present when the network is listened to.
+    key: Option<Arc<str>>,
     _listening: Listening,
 }
 
 impl Server {
-    pub fn start(port: u16, service: Service) -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    /// On this computer only, or with `key` on the network too.
+    pub fn start(port: u16, key: Option<&str>, service: Service) -> io::Result<Self> {
+        let key: Option<Arc<str>> = key.filter(|k| !k.is_empty()).map(Into::into);
+        let listener = TcpListener::bind((bind_address(key.is_some()), port))?;
         let port = listener.local_addr()?.port();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let listening = Listening::start(
@@ -127,12 +147,21 @@ impl Server {
             move || listener.accept().map(|(stream, _)| stream),
             move || TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok(),
             service,
-            Source::Port(port),
+            Source::Port(port, key.clone()),
         )?;
         Ok(Self {
             port,
+            key,
             _listening: listening,
         })
+    }
+}
+
+fn bind_address(lan: bool) -> Ipv4Addr {
+    if lan {
+        Ipv4Addr::UNSPECIFIED
+    } else {
+        Ipv4Addr::LOCALHOST
     }
 }
 
@@ -199,16 +228,16 @@ fn why_not(port: u16, error: &io::Error) -> String {
     }
 }
 
-fn free_after(port: u16) -> Option<u16> {
+fn free_after(port: u16, lan: bool) -> Option<u16> {
     (port.saturating_add(1)..=port.saturating_add(100))
-        .find(|&p| p != port && TcpListener::bind((Ipv4Addr::LOCALHOST, p)).is_ok())
+        .find(|&p| p != port && TcpListener::bind((bind_address(lan), p)).is_ok())
 }
 
 /// The switches of the settings window: the servers that follow them and why they could not.
 #[derive(Default)]
 pub struct Access {
     server: Option<Server>,
-    failed: Option<(u16, String)>,
+    failed: Option<(u16, bool, String)>,
     private: Option<Private>,
     private_failed: Option<String>,
     refused: Option<Refused>,
@@ -219,13 +248,15 @@ pub struct Access {
 pub struct Wanted<'a> {
     pub url: bool,
     pub port: u16,
+    /// The key, when the network is to be listened to.
+    pub key: Option<&'a str>,
     pub mcp: bool,
     pub socket: Option<&'a Path>,
 }
 
 impl Access {
     pub fn keep(&mut self, wanted: Wanted, service: &Service) {
-        let closed_url = self.keep_url(wanted.url, wanted.port, service);
+        let closed_url = self.keep_url(wanted.url, wanted.port, wanted.key, service);
         let closed_mcp = self.keep_private(wanted.mcp, wanted.socket, service);
         // The model stays while anyone can still ask for it.
         if (closed_url || closed_mcp) && !wanted.url && !wanted.mcp {
@@ -234,7 +265,9 @@ impl Access {
     }
 
     /// Whether it has just been closed.
-    fn keep_url(&mut self, on: bool, port: u16, service: &Service) -> bool {
+    fn keep_url(&mut self, on: bool, port: u16, key: Option<&str>, service: &Service) -> bool {
+        let key = key.filter(|k| !k.is_empty());
+        let lan = key.is_some();
         if !on {
             self.failed = None;
             let closed = self.server.take().is_some();
@@ -243,21 +276,26 @@ impl Access {
             }
             return closed;
         }
-        if self.server.as_ref().is_some_and(|s| s.port == port)
-            || self.failed.as_ref().is_some_and(|(p, _)| *p == port)
+        if (self.server.as_ref()).is_some_and(|s| s.port == port && s.key.as_deref() == key)
+            || (self.failed.as_ref()).is_some_and(|(p, l, _)| (*p, *l) == (port, lan))
         {
             return false;
         }
         self.server = None;
         self.failed = None;
-        match Server::start(port, service.clone()) {
+        match Server::start(port, key, service.clone()) {
             Ok(server) => {
-                log::info!("listening on {}", url(port));
+                let network = if lan {
+                    ", and on the local network"
+                } else {
+                    ""
+                };
+                log::info!("listening on {}{network}", url(port));
                 self.server = Some(server);
             }
             Err(error) => {
                 log::warn!("cannot listen on port {port}: {error}");
-                self.failed = Some((port, why_not(port, &error)));
+                self.failed = Some((port, lan, why_not(port, &error)));
             }
         }
         false
@@ -292,24 +330,32 @@ impl Access {
     }
 
     /// Moves to a port the user has typed, if it can be had; if not, the old one stays.
-    pub fn change_port(&mut self, on: bool, port: u16, service: &Service) -> bool {
+    pub fn change_port(
+        &mut self,
+        on: bool,
+        port: u16,
+        key: Option<&str>,
+        service: &Service,
+    ) -> bool {
+        let key = key.filter(|k| !k.is_empty());
+        let lan = key.is_some();
         if self.server.as_ref().is_some_and(|s| s.port == port) {
             self.refused = None;
             return true;
         }
         let taken = if on {
-            Server::start(port, service.clone()).map(|server| {
+            Server::start(port, key, service.clone()).map(|server| {
                 log::info!("listening on {}", url(port));
                 self.server = Some(server);
                 self.failed = None;
             })
         } else {
-            TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map(drop)
+            TcpListener::bind((bind_address(lan), port)).map(drop)
         };
         self.refused = taken.as_ref().err().map(|error| Refused {
             port,
             why: why_not(port, error),
-            free: free_after(port),
+            free: free_after(port, lan),
         });
         taken.is_ok()
     }
@@ -326,7 +372,7 @@ impl Access {
     }
 
     pub fn error(&self) -> Option<String> {
-        self.failed.as_ref().map(|(_, why)| why.clone())
+        self.failed.as_ref().map(|(.., why)| why.clone())
     }
 
     pub fn mcp_error(&self) -> Option<String> {
@@ -339,7 +385,7 @@ impl Access {
 
     /// A port to offer instead of the busy one.
     pub fn free_instead(&self) -> Option<u16> {
-        self.failed.as_ref().and_then(|(port, _)| free_after(*port))
+        (self.failed.as_ref()).and_then(|(port, lan, _)| free_after(*port, *lan))
     }
 }
 
@@ -363,11 +409,17 @@ fn listen<S: Stream>(
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        if open.fetch_add(1, Ordering::SeqCst) >= CONNECTIONS {
+        // Strangers cannot take the places of this computer's own programs.
+        let limit = if stream.ends().is_some_and(|(peer, _)| !peer.is_loopback()) {
+            CONNECTIONS - KEPT_FOR_LOCAL
+        } else {
+            CONNECTIONS
+        };
+        if open.fetch_add(1, Ordering::SeqCst) >= limit {
             open.fetch_sub(1, Ordering::SeqCst);
             continue;
         }
-        let (service, count) = (service.clone(), open.clone());
+        let (service, count, source) = (service.clone(), open.clone(), source.clone());
         let spawned = std::thread::Builder::new()
             .name("request".into())
             .spawn(move || {
@@ -433,6 +485,7 @@ fn serve(mut stream: impl Stream, service: &Service, source: Source) {
     let reason = match response.status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -459,7 +512,11 @@ fn serve(mut stream: impl Stream, service: &Service, source: Source) {
         let started = Instant::now();
         let mut rest = [0; 1 << 14];
         let mut read = 0;
-        while read < MAX_BODY && started.elapsed() < STALL {
+        let most = match response.status {
+            401 | 403 => REFUSED,
+            _ => MAX_BODY,
+        };
+        while read < most && started.elapsed() < STALL {
             match stream.read(&mut rest) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => read += n,
@@ -544,21 +601,41 @@ fn head(stream: &mut impl Stream, deadline: Instant) -> Result<(Head, Vec<u8>), 
     }
 }
 
-/// Only this computer by name, and no page from anywhere else.
-fn check_source(head: &Head, port: u16) -> Result<(), Response> {
+/// Whether the request may be served. Who sent it is told by the address of the connection,
+/// never by a header. From this computer no key is needed; from another one `key` is. The
+/// `Host` must name the address the connection came to, and no page may come from elsewhere.
+fn check_source(
+    head: &Head,
+    port: u16,
+    key: Option<&str>,
+    (peer, here): (IpAddr, IpAddr),
+) -> Result<(), Response> {
     let forbidden = |what| error(403, "forbidden", what);
+    let local = peer.is_loopback();
+    if !local {
+        let given = head
+            .get("authorization")
+            .and_then(|value| value.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, given)| given.trim());
+        if !given.is_some_and(|given| key.is_some_and(|key| lan::same(given, key))) {
+            let why = "send the key of Kwispr Live as `Authorization: Bearer KEY`";
+            return Err(error(401, "invalid_api_key", why));
+        }
+    }
+    let mut names = vec![here.to_string()];
+    if here.is_loopback() {
+        names.push("localhost".into());
+    }
     let host = head.get("host").unwrap_or_default();
     let name = match host.rsplit_once(':') {
         Some((name, number)) if number.parse::<u16>().is_ok() => name,
         _ => host,
     };
-    if name != "127.0.0.1" && !name.eq_ignore_ascii_case("localhost") {
-        return Err(forbidden("the Host must be 127.0.0.1 or localhost"));
+    if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        return Err(forbidden("the Host must be the address of this computer"));
     }
-    let own = [
-        format!("http://127.0.0.1:{port}"),
-        format!("http://localhost:{port}"),
-    ];
+    let own: Vec<_> = names.iter().map(|n| format!("http://{n}:{port}")).collect();
     if head
         .all("origin")
         .any(|origin| !own.iter().any(|o| o == origin))
@@ -573,10 +650,14 @@ fn handle(
     service: &Service,
     source: Source,
 ) -> Result<Response, Response> {
-    let deadline = Instant::now() + RECEIVE;
-    let (head, body) = head(stream, deadline)?;
-    if let Source::Port(port) = source {
-        check_source(&head, port)?;
+    let ends = stream.ends();
+    let started = Instant::now();
+    // A stranger has less time to say who it is.
+    let stranger = ends.is_some_and(|(peer, _)| !peer.is_loopback());
+    let (head, body) = head(stream, started + if stranger { STALL } else { RECEIVE })?;
+    let deadline = started + RECEIVE;
+    if let (Source::Port(port, key), Some(ends)) = (&source, ends) {
+        check_source(&head, *port, key.as_deref(), ends)?;
     }
     let allowed = |method: &str| {
         if head.method == method {

@@ -1,6 +1,10 @@
 //! `~/.config/kwispr/live.toml`: the app's own file, never `config.env`.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write as _,
+    os::unix::fs::OpenOptionsExt as _,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use text_cleanup::ProfanityMode;
@@ -74,6 +78,9 @@ pub struct Config {
     /// Other programs on this computer may recognize speech over HTTP.
     pub api: bool,
     pub api_port: u16,
+    /// The URL is open to the local network too, for requests that carry `api_key`.
+    pub api_lan: bool,
+    pub api_key: String,
     /// AI agents may recognize speech in files, over a private socket.
     pub mcp: bool,
     /// The user's own words; they apply whether or not the builtin terms do.
@@ -122,6 +129,8 @@ impl Default for Config {
             gpu_id: String::new(),
             api: false,
             api_port: 19660,
+            api_lan: false,
+            api_key: String::new(),
             mcp: false,
             words: Vec::new(),
         }
@@ -180,8 +189,13 @@ impl Config {
         config_home().join("kwispr/live.toml")
     }
 
+    /// The effective configuration, without the key: it may end up in a report.
     pub fn print(&self) -> String {
-        toml::to_string(self).expect("the config serializes")
+        let mut shown = self.clone();
+        if !shown.api_key.is_empty() {
+            shown.api_key = "(hidden)".into();
+        }
+        toml::to_string(&shown).expect("the config serializes")
     }
 
     pub fn cleanup(&self) -> text_cleanup::Config {
@@ -248,6 +262,12 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         old.api_port != new.api_port,
         value(i64::from(new.api_port)),
     );
+    change("api_lan", old.api_lan != new.api_lan, value(new.api_lan));
+    change(
+        "api_key",
+        old.api_key != new.api_key,
+        value(new.api_key.as_str()),
+    );
     change("mcp", old.mcp != new.mcp, value(new.mcp));
     change(
         "compute",
@@ -282,8 +302,27 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let temporary = target.with_extension("toml.tmp");
-    std::fs::write(&temporary, document.to_string()).map_err(|e| e.to_string())?;
+    let written = if document.get("api_key").is_some() {
+        write_private(&temporary, &document.to_string())
+    } else {
+        std::fs::write(&temporary, document.to_string())
+    };
+    written.map_err(|e| e.to_string())?;
     std::fs::rename(&temporary, target).map_err(|e| e.to_string())
+}
+
+/// A file with the key in it is for this user only, from its first byte.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(text.as_bytes())
 }
 
 /// The words as an inline array, one to a line.
@@ -424,6 +463,36 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "threads = 3\nfillers = true\n"
         );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_file_with_the_key_is_private_and_printing_hides_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let path = temporary("key");
+        std::fs::write(&path, "api = true\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let old = Config::load(&path).unwrap();
+        assert!(!old.api_lan && old.api_key.is_empty());
+        let new = Config {
+            api_lan: true,
+            api_key: "kw-secret".into(),
+            ..old.clone()
+        };
+        persist(&path, &old, &new).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(Config::load(&path).unwrap(), new);
+        assert!(!new.print().contains("kw-secret"), "{}", new.print());
+        // It stays private when something else is saved.
+        let later = Config {
+            fillers: false,
+            ..new.clone()
+        };
+        persist(&path, &new, &later).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         std::fs::remove_file(path).unwrap();
     }
 

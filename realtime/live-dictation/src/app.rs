@@ -23,7 +23,7 @@ use crate::{
     config::{self, Config, Mode, PasteMethod},
     control,
     devices::{self, Device},
-    hotkey, http,
+    hotkey, http, lan,
     models::{
         self, Library, Report,
         catalog::{Catalog, DEFAULT, Kind, REFINER},
@@ -59,6 +59,8 @@ pub enum Event {
     /// A choice made in the tray or the settings window.
     Change(Change),
     Autostart(bool),
+    /// The key for the network is to be replaced.
+    NewApiKey,
     /// The settings window is about to read a new hotkey.
     CaptureStarted,
     CaptureEnded(Option<String>),
@@ -279,6 +281,11 @@ impl Dictation {
     /// Keeps the service for other programs in step: it waits while something is being
     /// dictated or a model of the app is loading.
     fn share(&mut self) {
+        // The network is never opened without a key.
+        let wanted = &self.options.wanted;
+        if wanted.api && wanted.api_lan && wanted.api_key.is_empty() {
+            self.new_api_key();
+        }
         let busy = !self.machine.is_idle() || self.loading.is_some();
         self.service.follow(&self.options.active, busy);
         let wanted = &self.options.wanted;
@@ -287,11 +294,22 @@ impl Dictation {
             http::Wanted {
                 url: wanted.api,
                 port: wanted.api_port,
+                key: wanted.api_lan.then_some(wanted.api_key.as_str()),
                 mcp: wanted.mcp,
                 socket: socket.as_deref(),
             },
             &self.service,
         );
+    }
+
+    fn new_api_key(&mut self) {
+        match lan::new_key() {
+            Ok(key) => self.change(Change::ApiKey(key)),
+            Err(error) => {
+                log::error!("cannot make a key: {error}");
+                self.save_error = Some(format!("Не удалось создать ключ ({error})"));
+            }
+        }
     }
 
     /// Moves the model to the newly chosen device. The second pass follows by itself:
@@ -500,6 +518,11 @@ impl Dictation {
             port_refused: self.access.refused(),
             port_instead: self.access.free_instead(),
             answers: self.service.answers(),
+            lan_addresses: if self.options.wanted.api_lan {
+                lan::addresses()
+            } else {
+                Vec::new()
+            },
             runs_on: self.runs_on.clone(),
             note: self.note.clone(),
         }
@@ -573,14 +596,17 @@ impl Dictation {
         }
         match change {
             // A port is remembered only once it can be had.
-            Change::ApiPort(port)
+            Change::ApiPort(port) => {
+                let wanted = &self.options.wanted;
+                let key = wanted.api_lan.then_some(wanted.api_key.as_str());
                 if !self
                     .access
-                    .change_port(self.options.wanted.api, port, &self.service) =>
-            {
-                return;
+                    .change_port(wanted.api, port, key, &self.service)
+                {
+                    return;
+                }
             }
-            Change::Api(_) => self.access.forget_refusal(),
+            Change::Api(_) | Change::ApiLan(_) => self.access.forget_refusal(),
             _ => {}
         }
         let before = self.options.wanted.clone();
@@ -1145,6 +1171,7 @@ impl Dictation {
                 }
                 self.autostart = autostart::enabled();
             }
+            Event::NewApiKey => self.new_api_key(),
             Event::CaptureStarted => {
                 if self.machine.is_idle() {
                     self.capturing = true;
