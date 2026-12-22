@@ -948,9 +948,11 @@ build_and_place_live() {
 }
 
 install_live() {
-  local status running=0 retry
+  local status running=0 retry hint=" (./install.sh --with-live installs it)"
   if [[ "$LIVE_PLANNED" != 1 ]]; then
-    info "Kwispr Live skipped: $LIVE_SKIP_REASON (./install.sh --with-live installs it)"
+    # --with-live does not help on a computer that cannot run it.
+    [[ "$LIVE_SKIP_REASON" != *x86_64* && "$LIVE_SKIP_REASON" != *KWin* ]] || hint=""
+    info "Kwispr Live skipped: $LIVE_SKIP_REASON$hint"
     record_live skipped || warn "Could not update $INSTALL_METADATA"
     return 0
   fi
