@@ -395,6 +395,25 @@ fn is_imperative(words: &[Word], i: usize) -> bool {
             || (i > 0 && words[i - 1].folded == "не"))
 }
 
+/// "деплой войск" is military.
+fn is_troop_deployment(words: &[Word], i: usize) -> bool {
+    const TROOPS: &[&str] = &[
+        "войск",
+        "войска",
+        "сил",
+        "десанта",
+        "армии",
+        "бригады",
+        "контингента",
+        "ракет",
+    ];
+    ["деплой", "деплоя", "деплою", "деплоем", "деплое", "деплои"]
+        .contains(&words[i].folded.as_str())
+        && words
+            .get(i + 1)
+            .is_some_and(|w| TROOPS.contains(&w.folded.as_str()))
+}
+
 /// "мейн-кун" is a cat.
 fn is_maine_coon(words: &[Word], i: usize) -> bool {
     matches!(words[i].folded.as_str(), "мейн" | "мэйн")
@@ -514,13 +533,18 @@ impl Terms {
                     continue;
                 };
                 let next = words.get(i + n + 1);
-                let previous = i.checked_sub(1).map(|p| &words[p].folded);
+                let previous = i.checked_sub(1).map(|p| words[p].folded.as_str());
+                let two = i
+                    .checked_sub(2)
+                    .map(|p| format!("{} {}", words[p].folded, words[p + 1].folded));
                 let entry = list.iter().find(|e| {
                     splits.iter().all(|s| e.splits.contains(s))
                         && (e.followed_by.is_empty()
                             || next.is_some_and(|w| e.followed_by.contains(&w.folded)))
                         && (e.preceded_by.is_empty()
-                            || previous.is_some_and(|w| e.preceded_by.contains(w)))
+                            || e.preceded_by
+                                .iter()
+                                .any(|w| previous == Some(w) || two.as_ref() == Some(w)))
                 });
                 if let Some(entry) = entry {
                     found = Some((n + 1, entry));
@@ -546,6 +570,7 @@ impl Terms {
                             .is_some_and(|c| c.is_ascii_alphanumeric()))
             } else {
                 !(n == 1 && (is_imperative(&words, i) || is_maine_coon(&words, i)))
+                    && !is_troop_deployment(&words, i)
             };
             if replace {
                 out.push_str(&text[copied..start]);

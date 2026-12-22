@@ -84,19 +84,21 @@ before terms become Latin. One known overlap: with fillers on, `clean` takes an
 - Words Russian developers write in Cyrillic: релиз, токен, терминал, кэш,
   агент, сервер, клиент, модуль, тест, лог, баг, фикс, фича, ветка, код, сборка,
   миграция, репозиторий, контейнер, кластер, скрипт, интерфейс, конфиг, плагин,
-  пакет, запрос, прод, хук, ревью, монга/монго.
+  пакет, запрос, прод, хук, ревью, монга.
 - Real words with another meaning, alone: весел, комет, мень, редис, кот, пром,
-  ай, "и шью", докер, гит, клод, клауд, кодекс, курсор, драфт, бранч, линтер,
+  ай, "и шью", "докеры" (dockworkers), монго, гит, клод, клауд, кодекс, курсор, драфт, бранч,
   мейн, стейт, куки, корс, сквош, флаг, джейсон, вайт, энтропик, пиар.
 
-Many of the last group convert inside a phrase: "докер образ", "редис кэш",
-"гит репозиторий", "в мейн", "клод код", "запусти линтер". Add a user entry to
+"деплой войск" (сил, десанта) stays too.
+
+Many of the last group convert inside a phrase: "индекс в монго", "редис кэш",
+"гит репозиторий", "в мейн", "клод код", "курсор агент". Add a user entry to
 convert one everywhere.
 
 ### Guessed forms
 
 With `heard` empty, spoken forms are guessed from the spelling, and acronyms are
-read letter by letter. It is a rough aid: for 129 of 191 builtin terms (68%) one
+read letter by letter. It is a rough aid: for 133 of 193 builtin terms (69%) one
 guess equals a hand-written form, and 19 of 30 further product names got the
 expected form (not Notion, Cursor, Prisma, Vite, Qwen, Pinecone). Names with
 digits or non-Latin letters and guesses under four letters are skipped.
@@ -105,7 +107,7 @@ A guess found among ordinary Russian words is dropped, so "Cursor" or "Clerk"
 never captures "курсор" or "клерк". The words are a Bloom filter,
 `src/terms/common-words.bloom` (105 KB), made by
 `scripts/common-words-filter.py` from [Tatoeba](https://tatoeba.org) sentences
-(CC BY 2.0 FR). This is not a guarantee for rare words: of guesses for 3000
+(CC BY 2.0 FR; see `common-words.NOTICE` beside it). This is not a guarantee for rare words: of guesses for 3000
 random English words, 374 of 554 000 were in a 1.5 million word-form list.
 
 ## Checks
