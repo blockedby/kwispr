@@ -14,6 +14,7 @@ mod http;
 mod instance;
 mod keys;
 mod keystate;
+mod mcp;
 mod models;
 mod options;
 mod overlay;
@@ -41,6 +42,7 @@ const USAGE: &str = "usage:
   kwispr-live [--config FILE] --print-config  show the effective configuration
   kwispr-live [--config FILE] [--full-speed] [--model ID] --wav FILE...
                                               recognize files instead of the microphone
+  kwispr-live [--config FILE] mcp             serve AI agents over stdin and stdout (MCP)
   kwispr-live ctl start|stop|toggle|cancel|settings|quit";
 
 fn logger() {
@@ -84,6 +86,14 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                     return Err(format!("no config file {value}"));
                 }
                 path = Some(PathBuf::from(value));
+            }
+            // Before the config is loaded and anything may print: stdout is the protocol.
+            "mcp" => {
+                if rest.next().is_some() {
+                    return Err(USAGE.into());
+                }
+                let path = path.unwrap_or_else(Config::default_path);
+                return mcp::run(std::path::absolute(path).map_err(|e| e.to_string())?);
             }
             "--print-config" => print = true,
             "--settings" => launch = app::Launch::Settings,
