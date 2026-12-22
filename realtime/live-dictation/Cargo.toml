@@ -27,6 +27,9 @@ signal-hook = "0.3"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+sha2 = "0.10"
+flate2 = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "socks-proxy"] }
 
 [features]
 cuda = ["speech-core/cuda"]
