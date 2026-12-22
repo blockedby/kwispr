@@ -1,6 +1,9 @@
 //! The page of access for other programs: the local URL and MCP for AI agents.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use super::controls::Segment;
 use super::*;
@@ -46,6 +49,33 @@ fn quoted(text: &str) -> String {
 fn claude_command(program: &Path) -> String {
     let program = quoted(&program.to_string_lossy());
     format!("claude mcp add --scope user kwispr -- {program} mcp")
+}
+
+fn codex_command(program: &Path) -> String {
+    let program = quoted(&program.to_string_lossy());
+    format!("codex mcp add kwispr -- {program} mcp")
+}
+
+/// A fixed-width family of this system; the interface font if there is none.
+fn mono(cx: &App) -> SharedString {
+    static FAMILY: OnceLock<SharedString> = OnceLock::new();
+    FAMILY
+        .get_or_init(|| {
+            let installed = cx.text_system().all_font_names();
+            [
+                "Noto Sans Mono",
+                "DejaVu Sans Mono",
+                "Liberation Mono",
+                "Adwaita Mono",
+                "Hack",
+            ]
+            .into_iter()
+            .map(String::from)
+            .chain(installed.iter().filter(|n| n.ends_with(" Mono")).cloned())
+            .find(|name| installed.contains(name))
+            .map_or(FONT.into(), SharedString::from)
+        })
+        .clone()
 }
 
 fn client_config(program: &Path) -> String {
@@ -196,6 +226,12 @@ impl Settings {
             Some(id) if id.starts_with("lan-") => lan,
             Some(id) if id.starts_with("mcp-") || *id == "access-mcp" => 1 + lan,
             Some(id) if id.starts_with("client-") => 2 + lan,
+            // Under the clients, when any are listed.
+            Some(id) if id.starts_with("manual-") => {
+                let listed = (self.clients.entries.iter().flatten())
+                    .any(|e| e.status != Ok(Status::Missing));
+                2 + lan + usize::from(listed)
+            }
             Some(_) => 0,
             None => return,
         };
@@ -523,31 +559,99 @@ impl Settings {
             cx,
             |on| Event::Change(Change::Mcp(on)),
         );
+        section.child(div().child(
+            "Нейронка получает текст из аудио- или видеофайла на этом компьютере, \
+             без доступа к микрофону.",
+        ))
+    }
+
+    /// A text to paste somewhere, shown whole, with the button that copies exactly it.
+    fn snippet(
+        &mut self,
+        id: &'static str,
+        label: &'static str,
+        text: String,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let family = mono(cx);
+        // Wide enough for «Скопировано», so that the text beside it does not move.
+        let copy = self
+            .copier(id, "Копировать", text.clone(), colors, cx)
+            .w(px(136.));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(note(colors.muted, label))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        // Long lines wrap: nothing is cut off.
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(12.))
+                            .py(px(9.))
+                            .rounded(px(10.))
+                            .bg(colors.base)
+                            .border(px(1.))
+                            .border_color(colors.raised)
+                            .font_family(family)
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .child(text),
+                    )
+                    .child(copy),
+            )
+    }
+
+    /// The same connection made by hand.
+    fn manual_section(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let program = program();
-        let claude = self.copier(
-            "mcp-claude",
-            "Команда для Claude Code",
+        let claude = self.snippet(
+            "manual-claude",
+            "Claude Code. Вставьте в терминале:",
             claude_command(&program),
             colors,
             cx,
         );
-        let json = self.copier(
-            "mcp-json",
-            "JSON для других программ",
+        let codex = self.snippet(
+            "manual-codex",
+            "Codex. Вставьте в терминале:",
+            codex_command(&program),
+            colors,
+            cx,
+        );
+        let json = self.snippet(
+            "manual-json",
+            "Другие программы. Добавьте это в настройки MCP своей программы:",
             client_config(&program),
             colors,
             cx,
         );
-        section
-            .child(div().child(
-                "Нейронка получает текст из аудио- или видеофайла на этом компьютере, \
-                 без доступа к микрофону.",
-            ))
-            .child(div().flex().gap(px(8.)).child(claude).child(json))
-            .child(note(
-                colors.muted,
-                format!("Программа: {}", program.display()),
-            ))
+        div()
+            .mx(px(SIDE))
+            .mb(px(GAP))
+            .p(px(CARD_PADDING))
+            .rounded(px(14.))
+            .bg(colors.surface)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .line_height(px(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Настроить вручную"),
+            )
+            .child(claude)
+            .child(codex)
+            .child(json)
     }
 
     /// One installed client: its name, what it has under our name and what can be done.
@@ -731,7 +835,8 @@ impl Settings {
         let network = self.network_section(colors, cx);
         let mcp = self.mcp_section(colors, cx);
         let clients = self.clients_section(colors, cx);
-        let blocks = [Some(url), network, Some(mcp), clients];
+        let manual = self.manual_section(colors, cx);
+        let blocks = [Some(url), network, Some(mcp), clients, Some(manual)];
         let scroll = div()
             .id("access")
             .size_full()
@@ -776,6 +881,10 @@ mod tests {
         assert_eq!(
             claude_command(program),
             "claude mcp add --scope user kwispr -- /usr/bin/kwispr-live mcp"
+        );
+        assert_eq!(
+            codex_command(program),
+            "codex mcp add kwispr -- /usr/bin/kwispr-live mcp"
         );
         assert_eq!(quoted("/home/a b/it's"), r"'/home/a b/it'\''s'");
         let config: serde_json::Value = serde_json::from_str(&client_config(program)).unwrap();

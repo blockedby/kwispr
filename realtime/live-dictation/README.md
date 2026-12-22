@@ -274,8 +274,8 @@ Under it the page lists Claude Code and Codex, if installed, with «Подклю
 `kwispr` that runs something else is replaced only after a confirmation. Sessions already open
 need a restart. The states are asked for when the page opens.
 
-For other clients the page copies both of the following with the real path of the running
-program.
+Under «Настроить вручную» the page shows, with copy buttons, the commands for Claude Code and
+Codex and the JSON for other clients, all with the real path of the running program.
 
 Claude Code:
 
