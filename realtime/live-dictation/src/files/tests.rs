@@ -296,20 +296,29 @@ fn a_voice_is_kept_on_request_told_later_and_can_be_taken_back() {
 
     let second = setup.add("b.ogg", 45);
     let folder = setup.wait(second, State::Done).folder.unwrap();
-    assert_eq!(item(second).recognized, [1]);
-    assert_eq!(*item(second).names, ["Катя", ""]);
-    let saved = fs::read_to_string(folder.join("transcript.json")).unwrap();
-    assert!(saved.contains("Катя") && !saved.contains("1.0"), "{saved}");
+    // Only suggested: no saved file says the name.
+    assert_eq!(item(second).suggested, [(1, "Катя".to_owned())]);
+    assert!(item(second).names.is_empty());
+    let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+    for name in ["txt", "md", "srt", "json"] {
+        let saved = read(&format!("transcript.{name}"));
+        assert!(!saved.contains("Катя"), "{saved}");
+    }
+    assert!(!read("transcript.json").contains("1.0"));
 
-    // «Это не Катя» clears the name here and leaves the voice as it was.
+    // Accepting names the whole file and leaves the voice as it was.
     let before = fs::read(&kept).unwrap();
-    setup.queue.rename(second, 1, "");
-    assert!(item(second).recognized.is_empty());
-    assert!(
-        !fs::read_to_string(folder.join("transcript.txt"))
-            .unwrap()
-            .contains("Катя")
-    );
+    setup.queue.suggestion(second, 1, true);
+    assert!(item(second).suggested.is_empty());
+    assert!(read("transcript.txt").starts_with("Катя: "));
+    assert_eq!(fs::read(&kept).unwrap(), before);
+
+    let third = setup.add("c.ogg", 45);
+    let other = setup.wait(third, State::Done).folder.unwrap();
+    setup.queue.suggestion(third, 1, false);
+    assert!(item(third).suggested.is_empty() && item(third).names.is_empty());
+    let saved = fs::read_to_string(other.join("transcript.txt")).unwrap();
+    assert!(!saved.contains("Катя"), "{saved}");
     assert_eq!(fs::read(&kept).unwrap(), before);
 
     // The saved result opens again, with its names to edit.

@@ -64,8 +64,8 @@ pub struct Item {
     pub remaining: Option<Duration>,
     /// What speakers 1, 2, … are called; empty until a name is typed.
     pub names: Arc<Vec<String>>,
-    /// The speakers whose name was told by their voice.
-    pub recognized: Vec<u32>,
+    /// Whose voice a speaker's sounds like, until the user says. Never in a result.
+    pub suggested: Vec<(u32, String)>,
     /// The speakers whose voice was remembered from this file.
     pub remembered: Vec<u32>,
     /// The voice of speakers 1, 2, …; only in memory.
@@ -237,7 +237,7 @@ impl Queue {
                 warning: None,
                 remaining: None,
                 names: Arc::default(),
-                recognized: Vec::new(),
+                suggested: Vec::new(),
                 remembered: Vec::new(),
                 heard: Arc::default(),
                 unsplit: None,
@@ -336,10 +336,14 @@ impl Queue {
                 .find(|(i, n)| *i != index && n.to_lowercase() == name.to_lowercase())
                 .filter(|_| !name.is_empty())
                 .map(|(i, _)| i as u32 + 1);
-            // Typed or taken back: no longer the voice's guess.
-            item.recognized.retain(|&s| s != speaker);
+            // A typed name settles it, here and for whoever else it was suggested.
+            if !name.is_empty() {
+                (item.suggested)
+                    .retain(|(s, n)| *s != speaker && n.to_lowercase() != name.to_lowercase());
+            }
             if let Some(other) = same {
                 now = other;
+                item.suggested.retain(|(s, _)| *s != other);
                 let heard = Arc::make_mut(&mut item.heard);
                 heard.resize(
                     heard.len().max(speaker.max(other) as usize),
@@ -364,6 +368,20 @@ impl Queue {
         });
         self.resave(id);
         now
+    }
+
+    /// Takes the suggested name for the whole file, or drops it. The remembered voice
+    /// stays as it was either way.
+    pub fn suggestion(&self, id: u64, speaker: u32, accept: bool) {
+        let mut name = None;
+        self.shared.edit(id, None, |item| {
+            if let Some(at) = item.suggested.iter().position(|(s, _)| *s == speaker) {
+                name = Some(item.suggested.remove(at).1);
+            }
+        });
+        if let Some(name) = name.filter(|_| accept) {
+            self.rename(id, speaker, &name);
+        }
     }
 
     /// Remembers the voice of a named speaker for later files. Only ever on request.
@@ -774,17 +792,13 @@ fn transcribe(shared: &Shared, id: u64, run: u64) -> Result<bool, String> {
             let mut phrases = Vec::new();
             text::extend_speaking(&mut phrases, &item.words, &said.words);
             item.phrases = Arc::new(phrases);
-            item.recognized = (1..)
-                .zip(&names)
-                .filter_map(|(n, name)| name.is_some().then_some(n))
+            item.suggested = (1..)
+                .zip(names)
+                .filter_map(|(n, name)| Some((n, name?)))
                 .collect();
             item.remembered.clear();
             item.heard = Arc::new(heard);
-            item.names = Arc::new(if item.recognized.is_empty() {
-                Vec::new()
-            } else {
-                names.into_iter().map(Option::unwrap_or_default).collect()
-            });
+            item.names = Arc::default();
         }
         // A file cut short ends well before what its header promises.
         let short = item

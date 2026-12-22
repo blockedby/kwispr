@@ -467,7 +467,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         self.pressable("back", colors, cx, |this, window, cx| {
-            let to = (this.sub == Sub::Api).then_some(Sub::Models);
+            let to = this.sub.parent();
             this.show_page(to, window, cx)
         })
         .size(px(36.))

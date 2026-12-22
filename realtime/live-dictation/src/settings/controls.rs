@@ -15,6 +15,8 @@ impl Menu {
             Self::Device => "device",
             Self::Paste => "paste",
             Self::Compute => "compute",
+            Self::FileModel => "file-model",
+            Self::FilePeople => "file-people",
         }
     }
 }
@@ -34,7 +36,7 @@ pub(super) struct Segment {
     pub selected: bool,
 }
 
-fn card(colors: Palette, title: &'static str) -> gpui::Div {
+pub(super) fn card(colors: Palette, title: &'static str) -> gpui::Div {
     div()
         .rounded(px(14.))
         .bg(colors.surface)
@@ -53,7 +55,7 @@ fn card(colors: Palette, title: &'static str) -> gpui::Div {
 }
 
 /// One row of a card.
-fn row() -> gpui::Div {
+pub(super) fn row() -> gpui::Div {
     div()
         .h(px(ROW))
         .flex()
@@ -63,7 +65,7 @@ fn row() -> gpui::Div {
 }
 
 /// A one-line label with a control at the right end.
-fn line(label: &'static str, control: impl IntoElement) -> gpui::Div {
+pub(super) fn line(label: &'static str, control: impl IntoElement) -> gpui::Div {
     row()
         .child(div().whitespace_nowrap().child(label))
         .child(control)
@@ -71,7 +73,7 @@ fn line(label: &'static str, control: impl IntoElement) -> gpui::Div {
 
 /// Two cells of a full-width card. Their edges are those of what stands in the two
 /// columns of cards.
-fn pair(left: gpui::Div, right: gpui::Div) -> gpui::Div {
+pub(super) fn pair(left: gpui::Div, right: gpui::Div) -> gpui::Div {
     div()
         .flex()
         .gap(px(CARD_PADDING * 2. + GAP))

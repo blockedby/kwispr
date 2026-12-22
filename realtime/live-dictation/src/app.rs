@@ -1455,6 +1455,9 @@ impl Dictation {
                         self.files.remember(id, speaker);
                     }
                 }
+                FileAction::Suggestion(id, speaker, accept) => {
+                    self.files.suggestion(id, speaker, accept)
+                }
                 FileAction::Forget(name) => self.files.forget(name.as_deref()),
                 FileAction::Move(id, phrases, speaker) => self.files.assign(id, phrases, speaker),
             },
