@@ -241,6 +241,13 @@ struct Worker<O> {
     text: Text,
 }
 
+/// Gives the freed pages of a dropped model back to the system; the allocator keeps
+/// them otherwise.
+fn release_memory() {
+    // SAFETY: no arguments to get wrong; it only trims the heap.
+    unsafe { libc::malloc_trim(0) };
+}
+
 impl<O: FnMut(Output)> Worker<O> {
     fn session(&mut self) -> Option<&mut Session> {
         self.active.as_mut()?.1.as_mut()
@@ -333,6 +340,7 @@ impl<O: FnMut(Output)> Worker<O> {
                 let live = session.live();
                 let id = spec.id.clone();
                 self.active = Some((spec, Some(session)));
+                release_memory();
                 (self.output)(Output::Ready { id, live });
             }
             Err(error) => {

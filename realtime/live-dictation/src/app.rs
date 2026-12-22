@@ -23,7 +23,11 @@ use crate::{
     control,
     devices::{self, Device},
     hotkey,
-    models::{self, Library, Report, catalog::Catalog, download},
+    models::{
+        self, Library, Report,
+        catalog::{Catalog, DEFAULT},
+        download,
+    },
     options::{Change, Options},
     overlay::{self, Status, View},
     paste::Paster,
@@ -653,8 +657,11 @@ impl Dictation {
                 self.loading = None;
                 self.picked = None;
                 self.model_ok = Some(active.is_some());
+                // With nothing working, GigaAM-v4 steps in; the choice stays remembered.
+                let fallback = active.is_none() && id != DEFAULT && self.library.installed(DEFAULT);
                 let rest = match &active {
                     Some(old) => format!("Работает {}.", self.name_of(old)),
+                    None if fallback => format!("Включается {}.", self.name_of(DEFAULT)),
                     None => "Выберите другую модель.".into(),
                 };
                 let text = format!("{}: {message}. {rest}", self.name_of(&id));
@@ -663,6 +670,10 @@ impl Dictation {
                 self.notice = Some(Notice { text, bad: true });
                 if self.window.get().is_none() {
                     self.error(format!("{}: {message}", self.name_of(&id)), cx);
+                }
+                if fallback {
+                    self.loading = Some(DEFAULT.into());
+                    self.load(DEFAULT);
                 }
             }
             Output::Text { id, text } => {
