@@ -51,12 +51,28 @@ fi
 echo "$ort_sha256  $tgz" | sha256sum --check --quiet --strict
 tar -xzf "$tgz" -C "$tmp" "$ort/lib/libonnxruntime.so.1.32.0"
 
-mkdir -p "$dest/bin" "$dest/lib/engine" "$dest/model"
-install -m 755 "$cache/target/release/kwispr-engine" "$dest/bin/kwispr-engine"
-# Libraries of an earlier version must not stay behind: all of them are loaded as a set.
-rm -f "$dest"/lib/engine/*.so*
-install -m 644 "$cache/target/release/engine-lib/"* "$dest/lib/engine/"
-install -m 755 "$cache/target/release/kwispr-live" "$dest/bin/kwispr-live"
+mkdir -p "$dest/bin" "$dest/lib" "$dest/model"
+# A running app starts bin/kwispr-engine with lib/engine whenever it loads a model, so the new
+# files are written aside and renamed into place: it never sees half a set. The set it replaces
+# is kept together in previous/.
+rm -rf "$dest/lib/engine.new"
+mkdir "$dest/lib/engine.new"
+install -m 644 "$cache/target/release/engine-lib/"* "$dest/lib/engine.new/"
+install -m 755 "$cache/target/release/kwispr-engine" "$dest/bin/kwispr-engine.new"
+install -m 755 "$cache/target/release/kwispr-live" "$dest/bin/kwispr-live.new"
+if [[ -x $dest/bin/kwispr-live ]] && ! { cmp -s "$dest/bin/kwispr-live" "$dest/bin/kwispr-live.new" &&
+    cmp -s "$dest/bin/kwispr-engine" "$dest/bin/kwispr-engine.new"; }; then
+    rm -rf "$dest/previous"
+    mkdir -p "$dest/previous/bin" "$dest/previous/lib"
+    cp -a "$dest/bin/kwispr-live" "$dest/bin/kwispr-engine" "$dest/previous/bin/"
+    cp -a "$dest/lib/engine" "$dest"/lib/libonnxruntime.so* "$dest/previous/lib/"
+fi
+rm -rf "$dest/lib/engine.old"
+[[ ! -d $dest/lib/engine ]] || mv "$dest/lib/engine" "$dest/lib/engine.old"
+mv "$dest/lib/engine.new" "$dest/lib/engine"
+mv "$dest/bin/kwispr-engine.new" "$dest/bin/kwispr-engine"
+mv "$dest/bin/kwispr-live.new" "$dest/bin/kwispr-live"
+rm -rf "$dest/lib/engine.old"
 install -m 644 "$tmp/$ort/lib/libonnxruntime.so.1.32.0" "$dest/lib/"
 ln -sfn libonnxruntime.so.1.32.0 "$dest/lib/libonnxruntime.so"
 if [[ -n $model ]]; then

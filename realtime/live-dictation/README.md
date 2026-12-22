@@ -26,6 +26,16 @@ the download) and installs:
 - the menu entry `~/.local/share/applications/org.kwispr.Live.desktop` ("Kwispr Live") and
   its icon `~/.local/share/icons/hicolor/scalable/apps/kwispr-live.svg`.
 
+It may be run while the app runs: the files are renamed into place. The app, engine and
+libraries it replaces are kept together in `~/.local/share/kwispr-live/previous`; to go back:
+
+```bash
+cd ~/.local/share/kwispr-live
+rm -r lib/engine
+cp -a --remove-destination previous/lib/. lib/
+cp -a --remove-destination previous/bin/. bin/
+```
+
 It adds no systemd unit and no autostart. To remove everything:
 
 ```bash
@@ -79,6 +89,24 @@ GigaAM-v4 is not in the shared catalogue: the older KWispr's engine cannot run i
   integrated one, else the processor. `KWISPR_ENGINE_DEVICE=cpu` keeps them on the processor.
   Without Vulkan or the engine's libraries the app still starts and GigaAM-v4 works.
 - **After-release models** show a small panel: «Слушаю» with the waveform, then «Распознаю».
+- **Threads.** The engine uses 2 threads on a GPU and 4 on the processor; with all of them a
+  loaded machine slowed a 5 s phrase many times over, and the texts are the same.
+  `KWISPR_ENGINE_THREADS` overrides.
+
+## Second pass
+
+«Уточнять текст после отпускания» (off by default) shows the live GigaAM-v4 text while the key
+is held and, on release, has the full GigaAM-v4 recognise the same audio again. The overlay
+keeps the live text with «уточняю…»; the text is pasted once. It works with the live GigaAM-v4
+only and needs the full one (255 MB, offered beside the switch). The full model is loaded in an
+engine process of its own while the switch is on.
+
+The live text is pasted instead when the full model fails or crashes, is still loading, takes
+longer than 1 s + 0.05 s per second of speech (2 s + 0.15 s without a GPU), returns nothing, or
+returns under 70 % of the live words and at least two fewer. That last rule catches dropped
+phrases, not misheard words. An empty live text pastes nothing and skips the second pass.
+Pressing the key during the second pass pastes the live text of the previous phrase at once
+and records the new one; cancelling then discards the phrase.
 
 ## Tray
 
@@ -104,7 +132,7 @@ and the arrows (menus, the tail slider) work everywhere.
 - «Свои слова»: the user's own words, each with how to write it and, optionally, how it is
   heard, and a «Проверить» line that converts a typed phrase exactly as dictation would.
 - «Модель»: the model in use and «Сменить», which slides to the models page. The arrow or Esc
-  returns.
+  returns. Below it, the second pass switch.
 
 Every choice applies at once, or right after the running dictation, and is saved. If the saved
 settings cannot be read, the window says so and offers to reset them, keeping a `.bak` copy.
@@ -143,6 +171,7 @@ the window is opened or focused. `config.env` is never written; of it, only `KWI
 | `english_terms` | `true` | Write builtin developer terms in Latin ([text-cleanup](../text-cleanup/README.md)). |
 | `words` | `[]` | Own words, `{ written, heard = [..] }`; they apply with `english_terms` off too. |
 | `model` | `"gigaam-v4"` | Catalogue id; the window sets it. |
+| `refine` | `false` | The [second pass](#second-pass). |
 | `models_directory` | `~/.local/share/kwispr/models` | GGUF models. |
 | `engine` | `""` | `kwispr-engine`; empty is the one beside the app. |
 | `model_directory` | `~/.local/share/kwispr-live/model` | GigaAM-v4. |
@@ -156,7 +185,8 @@ the window is opened or focused. `config.env` is never written; of it, only `KWI
 
 - The microphone is open only while dictating. `parec` delivers its first audio about
   35-70 ms after the press, so it is not kept running.
-- A press while the previous dictation is still being finished is ignored.
+- A press while the previous dictation is still being finished is ignored (during the second
+  pass it is not: see [above](#second-pass)).
 - A hold shorter than 0.3 s with no recognized words is dropped.
 - Pasting waits until Ctrl, Shift, Alt, Meta and AltGr are up, at most 5 s; after that the
   text is left in the clipboard.
