@@ -23,6 +23,7 @@ use crate::{
     config::{self, Config, Mode, PasteMethod},
     control,
     devices::{self, Device},
+    files::{self, media::Tools, text},
     hotkey, http, lan,
     models::{
         self, Library, Report,
@@ -35,7 +36,7 @@ use crate::{
     recognizer::{Output, Recognizer, Text, loader},
     refine::{self, Refiner},
     service::Service,
-    settings::{self, Settings},
+    settings::{self, FileAction, Settings},
     state::{Activity, Effect, Input, Machine},
     theme, tray,
     update::{self, Checked, Step},
@@ -99,6 +100,11 @@ pub enum Event {
     UpdateStep(Step),
     /// Start the installed program in place of this one.
     Restart,
+    /// The window, on the page of files.
+    ShowFiles,
+    File(FileAction),
+    /// The queue of files moved on.
+    FilesChanged,
     /// Time to see whether the existing window really came forward.
     RaiseCheck,
     SettingsOpened,
@@ -168,6 +174,8 @@ struct Dictation {
     /// Recognition for other programs, and the switch that opens it.
     service: Service,
     access: http::Access,
+    files: files::Queue,
+    show_files: u64,
     /// The second model that was last asked to be in memory.
     refine_spec: Option<models::Spec>,
     refine_state: refine::State,
@@ -476,6 +484,7 @@ impl Dictation {
         let broken = !self.hotkey_registered && self.hotkey_error.is_some()
             || self.file_error.is_some()
             || self.model_ok == Some(false);
+        let files = settings::files_summary(&self.files.items());
         let status = match (activity, &self.hotkey_error) {
             (Activity::Recording, _) => "Идёт запись".into(),
             (Activity::Finishing, _)
@@ -489,6 +498,7 @@ impl Dictation {
             (Activity::Finishing, _) => "Распознаю".into(),
             (_, Some(error)) if !self.hotkey_registered => error.clone(),
             _ if self.file_error.is_some() => "Настройки повреждены".into(),
+            _ if files.is_some() => files.clone().unwrap_or_default(),
             _ => match self.model_ok {
                 None => "Загрузка модели".into(),
                 Some(false) => "Модель не готова".into(),
@@ -506,7 +516,7 @@ impl Dictation {
             Activity::Recording => tray::Icon::Recording,
             _ if broken || self.failing => tray::Icon::Error,
             Activity::Finishing => tray::Icon::Busy,
-            Activity::Idle if self.model_ok.is_none() => tray::Icon::Busy,
+            Activity::Idle if self.model_ok.is_none() || files.is_some() => tray::Icon::Busy,
             Activity::Idle => tray::Icon::Ready,
         };
         tray::View {
@@ -541,6 +551,8 @@ impl Dictation {
     fn state(&self) -> settings::State {
         settings::State {
             config: self.options.wanted.clone(),
+            files: self.files.items(),
+            show_files: self.show_files,
             devices: self.devices.clone(),
             autostart: self.autostart,
             busy: !self.machine.is_idle(),
@@ -572,6 +584,7 @@ impl Dictation {
             port_refused: self.access.refused(),
             port_instead: self.access.free_instead(),
             answers: self.service.answers(),
+            files_default: self.service.local(),
             lan_addresses: if self.options.wanted.api_lan {
                 lan::addresses()
             } else {
@@ -1288,7 +1301,8 @@ impl Dictation {
 
     /// Whether the app may give way to a new copy of itself.
     fn restart(&mut self) -> bool {
-        if !self.machine.is_idle() {
+        // The queue of files does not outlive the process.
+        if !self.machine.is_idle() || self.files.items().iter().any(|file| file.active()) {
             return false;
         }
         let mut arguments: Vec<std::ffi::OsString> = Vec::new();
@@ -1413,6 +1427,24 @@ impl Dictation {
             // Handled by the loop, which has to end.
             Event::Restart => {}
             Event::RaiseCheck => self.check_raise(cx),
+            Event::ShowFiles => {
+                self.show_files += 1;
+                self.show_settings(cx);
+            }
+            Event::File(action) => match action {
+                FileAction::Add(paths) => {
+                    let model = Some(self.options.wanted.file_model.clone())
+                        .filter(|id| self.library.installed(id));
+                    for path in paths {
+                        self.files.add(path, model.clone());
+                    }
+                }
+                FileAction::Track(id, track) => self.files.choose_track(id, track),
+                FileAction::Cancel(id) => self.files.cancel(id),
+                FileAction::Retry(id) => self.files.retry(id),
+                FileAction::Remove(id) => self.files.remove(id),
+            },
+            Event::FilesChanged => {}
             Event::SettingsOpened => {}
             Event::SettingsActivated => {
                 self.reload();
@@ -1511,6 +1543,8 @@ pub enum Launch {
     Settings,
     /// Autostart: never a window.
     Background,
+    /// These files are to be queued; the page of files is shown.
+    Transcribe(Vec<PathBuf>),
 }
 
 pub fn run(
@@ -1523,11 +1557,24 @@ pub fn run(
     let Some(server) = control::serve(sender.clone())? else {
         return match launch {
             Launch::Background => Ok(()),
+            Launch::Transcribe(paths) => {
+                for path in paths {
+                    control::send(&format!("transcribe\t{}", path.display()))?;
+                }
+                control::send("files")
+            }
             _ => control::send("settings"),
         };
     };
-    if matches!(launch, Launch::Settings) {
-        let _ = sender.unbounded_send(Event::ShowSettings);
+    match launch {
+        Launch::Settings => {
+            let _ = sender.unbounded_send(Event::ShowSettings);
+        }
+        Launch::Transcribe(paths) => {
+            let _ = sender.unbounded_send(Event::File(FileAction::Add(paths)));
+            let _ = sender.unbounded_send(Event::ShowFiles);
+        }
+        Launch::Plain | Launch::Background => {}
     }
     if let Some(error) = &file_error {
         let first = error.lines().next().unwrap_or_default();
@@ -1584,6 +1631,17 @@ pub fn run(
         loader(config.engine(), config.ort_library.clone()),
     );
 
+    let results = sender.clone();
+    let documents = text::documents(&config::home(), &config::config_home());
+    let files = files::Queue::new(
+        service.clone(),
+        Tools::default(),
+        documents.join("Kwispr/Transcriptions"),
+        move || {
+            let _ = results.unbounded_send(Event::FilesChanged);
+        },
+    );
+
     let (paster, jobs) = mpsc::channel::<(u64, String, PasteMethod)>();
     let results = sender.clone();
     std::thread::Builder::new()
@@ -1636,6 +1694,8 @@ pub fn run(
                 remote: remote::State::new(&config),
                 options: Options::new(config),
                 access: Default::default(),
+                files,
+                show_files: 0,
                 refine_spec: None,
                 refine_state: Default::default(),
                 compute: None,

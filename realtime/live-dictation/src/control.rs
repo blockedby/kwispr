@@ -11,6 +11,7 @@ use std::{
 use crate::{
     app::{Event, Sender},
     instance,
+    settings::FileAction,
     state::Input,
 };
 
@@ -33,6 +34,7 @@ fn event(command: &str) -> Option<Event> {
         "toggle" => Event::Input(Input::Toggle),
         "cancel" => Event::Input(Input::Cancel),
         "settings" => Event::ShowSettings,
+        "files" => Event::ShowFiles,
         "quit" => Event::Quit,
         _ => return None,
     })
@@ -66,9 +68,13 @@ pub fn serve(sender: Sender) -> Result<Option<Server>, String> {
         for mut stream in listener.incoming().flatten() {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
             let mut line = String::new();
-            if BufReader::new(&stream).read_line(&mut line).is_ok()
-                && let Some(event) = event(line.trim())
-            {
+            let command = BufReader::new(&stream).read_line(&mut line).is_ok();
+            let line = line.trim_end_matches('\n');
+            let event = match line.strip_prefix("transcribe\t") {
+                Some(path) => Some(Event::File(FileAction::Add(vec![path.into()]))),
+                None => event(line.trim()),
+            };
+            if command && let Some(event) = event {
                 let _ = sender.unbounded_send(event);
                 let _ = writeln!(stream, "ok");
             }

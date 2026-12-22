@@ -12,7 +12,7 @@ use crate::{
     device::{self, Choice, Class},
     pieces,
     remote::LoadError,
-    wire, Error, Event, Result, SegmentId, StreamingSession, Transcript, SAMPLE_RATE,
+    wire, Error, Event, Result, SegmentId, StreamingSession, Transcript, Word, SAMPLE_RATE,
 };
 
 /// Mean square of 100 ms, about -72 dBFS, below which there is nothing to recognize. Quiet
@@ -96,6 +96,38 @@ fn candidates(choice: &Choice) -> Vec<Device> {
     match choice.find(&infos) {
         Some(index) => vec![devices[index].clone()],
         None => devices,
+    }
+}
+
+/// Words from the tokens of a model that times only those, such as GigaAM. A token that
+/// begins with a space or `▁` begins a word. Nothing if the tokens do not spell the text.
+fn from_tokens<'a>(
+    tokens: impl Iterator<Item = (i64, i64, &'a str)>,
+    text: &str,
+) -> Vec<(i64, i64, String)> {
+    let mut words: Vec<(i64, i64, String)> = Vec::new();
+    let mut apart = true;
+    for (start, end, token) in tokens {
+        let token = token.replace('▁', " ");
+        apart |= token.starts_with(' ');
+        let letters = token.trim();
+        if !letters.is_empty() {
+            match words.last_mut() {
+                Some(word) if !apart => {
+                    word.1 = word.1.max(end);
+                    word.2.push_str(letters);
+                }
+                _ => words.push((start, end, letters.to_owned())),
+            }
+            apart = false;
+        }
+        apart |= token.ends_with(' ');
+    }
+    let spelled = words.iter().map(|w| w.2.as_str());
+    if spelled.eq(text.split_whitespace()) {
+        words
+    } else {
+        Vec::new()
     }
 }
 
@@ -248,10 +280,16 @@ impl CppSession {
         }
     }
 
-    fn recognize(&mut self) -> Result<String> {
+    /// The text and its times as the model reports them: words, or segments from a model
+    /// that times no smaller unit, or nothing.
+    fn recognize(&mut self) -> Result<(String, Vec<Word>)> {
         let audio = std::mem::take(&mut self.audio);
         let mut text = String::new();
+        let mut words = Vec::new();
+        let mut before = 0;
         for piece in pieces(&audio, self.limit) {
+            let offset = (before * 1000 / SAMPLE_RATE as usize) as i64;
+            before += piece.len();
             // A fragment of a tenth of a second carries no word.
             if piece.len() < WINDOW || silent(piece) {
                 continue;
@@ -260,6 +298,31 @@ impl CppSession {
                 .session
                 .run(piece, &self.run)
                 .map_err(|e| Error::Runtime(e.to_string()))?;
+            let spelled = from_tokens(
+                (result.tokens.iter()).map(|t| (t.t0_ms, t.t1_ms, t.text.as_str())),
+                &result.text,
+            );
+            let timed: Vec<(i64, i64, &str)> = if !result.words.is_empty() {
+                (result.words.iter())
+                    .map(|w| (w.t0_ms, w.t1_ms, w.text.as_str()))
+                    .collect()
+            } else if !spelled.is_empty() {
+                (spelled.iter())
+                    .map(|(start, end, text)| (*start, *end, text.as_str()))
+                    .collect()
+            } else {
+                (result.segments.iter())
+                    .map(|s| (s.t0_ms, s.t1_ms, s.text.as_str()))
+                    .collect()
+            };
+            // A model without times leaves them all zero.
+            if timed.iter().any(|&(_, end, _)| end > 0) {
+                words.extend(timed.into_iter().map(|(start, end, text)| Word {
+                    text: text.trim().to_owned(),
+                    start_ms: (offset + start.max(0)) as u64,
+                    end_ms: (offset + end.max(start).max(0)) as u64,
+                }));
+            }
             let part = result.text.trim();
             if !part.is_empty() {
                 if !text.is_empty() {
@@ -268,7 +331,7 @@ impl CppSession {
                 text.push_str(part);
             }
         }
-        Ok(text)
+        Ok((text, words))
     }
 }
 
@@ -304,8 +367,11 @@ impl StreamingSession for CppSession {
         if std::mem::replace(&mut self.finished, true) {
             return Ok(Vec::new());
         }
+        let mut words = Vec::new();
         let text = if !self.live {
-            self.recognize()?
+            let (text, timed) = self.recognize()?;
+            words = timed;
+            text
         } else if let Some(stream) = self.stream.as_mut() {
             stream
                 .finalize()
@@ -319,7 +385,9 @@ impl StreamingSession for CppSession {
         if text.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(vec![Event::Final(self.transcript(&text, text.len()))])
+        let mut transcript = self.transcript(&text, text.len());
+        transcript.words = words;
+        Ok(vec![Event::Final(transcript)])
     }
 
     fn reset(&mut self) {
@@ -338,6 +406,24 @@ impl StreamingSession for CppSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tokens_are_joined_into_words_that_spell_the_text() {
+        let tokens = [
+            (40, 80, "▁при"),
+            (80, 120, "вет"),
+            (120, 160, ","),
+            (400, 440, " мир"),
+        ];
+        assert_eq!(
+            from_tokens(tokens.into_iter(), "привет, мир"),
+            [
+                (40, 160, "привет,".to_owned()),
+                (400, 440, "мир".to_owned())
+            ]
+        );
+        assert!(from_tokens(tokens.into_iter(), "другое").is_empty());
+    }
 
     #[test]
     fn silence_is_recognized_as_nothing() {

@@ -59,6 +59,22 @@ kwispr-live --print-config
 kwispr-live [--full-speed] [--model ID] --wav file.wav...   # 16 kHz mono PCM16
 ```
 
+## Audio and video files
+
+«Расшифровать файл…» in the tray, «Аудио и видео в текст» in the window, or
+`kwispr-live --transcribe FILE…`. Files come from the system dialog or by dropping them on the
+page. They are transcribed one at a time with the model that answers other programs, or another
+installed one; dictation goes first. A file with several sound tracks asks which (from 1).
+
+Results are saved as TXT, Markdown, SRT and JSON into a folder of their own under
+`Kwispr/Transcriptions` in the XDG documents folder; nothing is overwritten. The queue lives as
+long as the app: it goes on with the window closed, and a retry continues where it stopped.
+Needs `ffmpeg` and `ffprobe`.
+
+Times are the model's own: words for GigaAM-v4 (both variants), tokens or words for Parakeet,
+segments for Whisper. Qwen3-ASR, Voxtral and Canary give none, so their times are those of the
+pieces of at most 20 s a recording is cut into.
+
 ## Models
 
 The catalogue is `catalog.json`: the live GigaAM-v4, the full GigaAM-v4 and every model of
@@ -315,13 +331,14 @@ into text. It is a client of the running app over a private socket,
 must be on. The URL switch and port do not matter to it. It needs no display, loads no model,
 logs nothing and never starts the app or touches the microphone.
 
-Under it the page lists Claude Code and Codex, if installed, with «Подключить» and
-«Отключить». They are changed through their own command lines at user scope; an entry named
-`kwispr` that runs something else is replaced only after a confirmation. Sessions already open
-need a restart. The states are asked for when the page opens.
+The MCP card has a tab for Claude Code, Codex and any other program. For the first two, if
+installed, «Подключить» and «Отключить» change them through their own command lines at user
+scope; an entry named `kwispr` that runs something else is replaced only after a confirmation.
+Sessions already open need a restart. The states are asked for when the page opens.
 
-Under «Настроить вручную» the page shows, with copy buttons, the commands for Claude Code and
-Codex and the JSON for other clients, all with the real path of the running program.
+Each tab also shows what to paste, and a click on the block copies it: a terminal command,
+with the path from `~` when the program is under the home directory, or the JSON with the full
+path. The addresses and the key of the local URL are copied the same way.
 
 Claude Code:
 

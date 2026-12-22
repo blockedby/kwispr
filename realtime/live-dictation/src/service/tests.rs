@@ -197,6 +197,10 @@ fn the_api_hears_other_programs_only_when_it_is_the_users_choice() {
     assert_eq!(api.count(), 3);
     let done = ask(&rig.service, request(16_000, Some(DEFAULT))).unwrap();
     assert_eq!((done.model.as_str(), api.count()), (DEFAULT, 3));
+
+    // Files are recognized on this computer all the same, and say so.
+    assert_eq!(rig.service.choose(None, None).unwrap().id, DEFAULT);
+    assert_ne!(rig.service.local(), rig.service.answers());
 }
 
 #[test]
