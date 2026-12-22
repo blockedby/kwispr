@@ -70,6 +70,8 @@ fi
 assets=$dir/live-dictation/assets
 share=${XDG_DATA_HOME:-$HOME/.local/share}
 install -m 644 "$assets/fonts/OFL.txt" "$dest/OFL-golos-text.txt"
+# The list of ordinary words the terms are checked against requires attribution.
+install -m 644 "$dir/text-cleanup/src/terms/common-words.NOTICE" "$dest/NOTICE-common-words.txt"
 install -Dm 644 "$assets/kwispr-live.svg" "$share/icons/hicolor/scalable/apps/kwispr-live.svg"
 entry=$(<"$assets/org.kwispr.Live.desktop")
 mkdir -p "$share/applications"

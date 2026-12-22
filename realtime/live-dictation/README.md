@@ -97,7 +97,10 @@ and the arrows (menus, the tail slider) work everywhere.
   cleaner as your dictations. A dictation made while this window has the focus is shown
   there and pasted nowhere.
 - Microphone (monitors of outputs are not listed) with a 5 s check that stores nothing;
-  filler and profanity cleaning; paste method and recording tail; start at login.
+  filler and profanity cleaning; English terms in Latin and «Свои слова»; paste method and
+  recording tail; start at login.
+- «Свои слова»: the user's own words, each with how to write it and, optionally, how it is
+  heard, and a «Проверить» line that converts a typed phrase exactly as dictation would.
 - «Модель»: the model in use and «Сменить», which slides to the models page. The arrow or Esc
   returns.
 
@@ -112,6 +115,10 @@ they cannot be captured, and `hotkey = "F18"` in the file registers but never fi
 
 The window follows the system's light or dark scheme and the KDE animation speed (0 turns
 motion off). The stage stops 3 s after the window loses focus.
+
+The text fields are the app's own (GPUI has none): typing in any layout, composing, selection,
+Ctrl+A/C/X/V, Shift+Insert, word jumps with Ctrl; no undo, no double-click word selection
+and no context menu.
 
 ## Configuration
 
@@ -131,6 +138,8 @@ the window is opened or focused. `config.env` is never written; of it, only `KWI
 | `paste` | `"shift-insert"` | `"shift-insert"`, `"ctrl-v"`, `"ctrl-shift-v"` (terminals) or `"none"` (clipboard only). |
 | `fillers` | `true` | Remove filler words. |
 | `profanity` | `"off"` | `"off"`, `"remove"` or `"mask"`. |
+| `english_terms` | `true` | Write builtin developer terms in Latin ([text-cleanup](../text-cleanup/README.md)). |
+| `words` | `[]` | Own words, `{ written, heard = [..] }`; they apply with `english_terms` off too. |
 | `model` | `"gigaam-v4"` | Catalogue id; the window sets it. |
 | `models_directory` | `~/.local/share/kwispr/models` | GGUF models. |
 | `engine` | `""` | `kwispr-engine`; empty is the one beside the app. |
