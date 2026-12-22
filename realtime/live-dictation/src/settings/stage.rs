@@ -8,8 +8,11 @@ use crate::{
 };
 use gpui::{TextRun, font, prelude::FluentBuilder as _};
 
-const STAGE_HEIGHT: f32 = 240.;
-pub(super) const KEYS_WIDTH: f32 = 236.;
+/// The key, the line under the keys and the preview, and the mode.
+const KEY_HEIGHT: f32 = 128.;
+const NOTE_HEIGHT: f32 = 34.;
+const CONTENT_HEIGHT: f32 = KEY_HEIGHT + NOTE_HEIGHT + BUTTON_HEIGHT;
+const STAGE_HEIGHT: f32 = CONTENT_HEIGHT + GAP * 2.;
 const PREVIEW_TEXT: f32 = 22.;
 const PREVIEW_LINE: f32 = 32.;
 /// Between words: a space of this size.
@@ -187,7 +190,7 @@ fn cap(
 }
 
 impl Settings {
-    fn keys(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn keys(&mut self, width: f32, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let spec = match (&self.captured, self.capturing) {
             (Some(captured), _) => captured.clone(),
             (None, true) => String::new(),
@@ -206,23 +209,24 @@ impl Settings {
         let parts = parts(&spec);
         let mut caps = div().flex().items_center().justify_center().gap(px(8.));
         if blank {
-            caps = caps.child(cap(String::new(), 128., 104., 34., down, glow, colors));
+            caps = caps.child(cap(String::new(), 128., 117., 34., down, glow, colors));
         } else if let [only] = &parts[..] {
             let long = only.chars().count() > 3;
             let size = if long { 22. } else { 36. };
-            let width = if long { 160. } else { 128. };
-            caps = caps.child(cap(only.clone(), width, 104., size, down, glow, colors));
+            let cap_width = if long { 160. } else { 128. };
+            // With its depth of 11 the cap is as high as the preview beside it.
+            caps = caps.child(cap(only.clone(), cap_width, 117., size, down, glow, colors));
         } else {
-            let width = ((KEYS_WIDTH - 8. * parts.len() as f32) / parts.len() as f32).min(72.);
+            let cap_width = ((236. - 8. * parts.len() as f32) / parts.len() as f32).min(72.);
             for part in &parts {
                 let size = if part.chars().count() > 4 { 12. } else { 17. };
-                caps = caps.child(cap(part.clone(), width, 68., size, down, glow, colors));
+                caps = caps.child(cap(part.clone(), cap_width, 68., size, down, glow, colors));
             }
         }
         let button = self
             .pressable("hotkey", colors, cx, |this, _, _| this.start_capture())
             .w_full()
-            .h(px(128.))
+            .h(px(KEY_HEIGHT))
             .rounded(px(18.))
             .flex()
             .items_center()
@@ -246,14 +250,15 @@ impl Settings {
             .into_iter()
             .map(|(value, label)| Segment {
                 label,
-                width: 112.,
+                // The pill spans the column.
+                width: (width - 6.) / 2.,
                 change: Change::Mode(value),
                 selected: value == mode,
             })
             .collect();
         let pill = self.pill("mode", segments, colors, cx);
         div()
-            .w(px(KEYS_WIDTH))
+            .w(px(width))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -261,7 +266,7 @@ impl Settings {
             .child(button)
             .child(
                 div()
-                    .h(px(34.))
+                    .h(px(NOTE_HEIGHT))
                     .w_full()
                     .flex()
                     .items_center()
@@ -392,16 +397,21 @@ impl Settings {
                 )
             }
         };
+        // The panel stands as the key does, the caption on the line of the key's note.
         div()
             .flex_1()
             .min_w_0()
+            .h(px(CONTENT_HEIGHT))
             .flex()
             .flex_col()
-            .justify_center()
-            .gap(px(10.))
             .child(panel)
             .child(
                 div()
+                    .h(px(NOTE_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_center()
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(colors.muted)
@@ -413,25 +423,22 @@ impl Settings {
         &mut self,
         warned: bool,
         width: f32,
+        column: f32,
         colors: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let keys = self.keys(colors, cx);
+        let keys = self.keys(column, colors, cx);
         let preview = self.preview(colors, window);
         div()
             .relative()
             .w(px(width))
             // A warning above takes its room from the stage.
-            .h(px(if warned {
-                STAGE_HEIGHT - 38.
-            } else {
-                STAGE_HEIGHT
-            }))
+            .h(px(if warned { CONTENT_HEIGHT } else { STAGE_HEIGHT }))
             .px(px(SIDE))
             .flex()
             .items_center()
-            .gap(px(20.))
+            .gap(px(GAP))
             .child(keys)
             .child(preview)
             .into_any_element()

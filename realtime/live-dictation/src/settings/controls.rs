@@ -6,7 +6,6 @@ use gpui::{
     ElementId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, anchored, canvas, deferred, fill,
 };
 
-const TOP_CARD: f32 = 152.;
 /// A focus ring that shows only for the keyboard and costs no layout.
 const RING: f32 = 2.;
 
@@ -42,9 +41,9 @@ fn card(colors: Palette, title: &'static str) -> gpui::Div {
         .p(px(CARD_PADDING))
         .flex()
         .flex_col()
-        .gap(px(10.))
         .child(
             div()
+                .mb(px(TITLE_GAP))
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -53,16 +52,31 @@ fn card(colors: Palette, title: &'static str) -> gpui::Div {
         )
 }
 
-/// A one-line label with a control at the right end.
-fn line(label: &'static str, control: impl IntoElement) -> gpui::Div {
+/// One row of a card.
+fn row() -> gpui::Div {
     div()
-        .h(px(36.))
+        .h(px(ROW))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(8.))
+}
+
+/// A one-line label with a control at the right end.
+fn line(label: &'static str, control: impl IntoElement) -> gpui::Div {
+    row()
         .child(div().whitespace_nowrap().child(label))
         .child(control)
+}
+
+/// Two cells of a full-width card. Their edges are those of what stands in the two
+/// columns of cards.
+fn pair(left: gpui::Div, right: gpui::Div) -> gpui::Div {
+    div()
+        .flex()
+        .gap(px(CARD_PADDING * 2. + GAP))
+        .child(left.flex_1().min_w_0())
+        .child(right.flex_1().min_w_0())
 }
 
 fn small(color: gpui::Rgba, text: impl Into<SharedString>) -> gpui::Div {
@@ -104,7 +118,7 @@ fn ring(left: f32, track: gpui::Rgba, color: gpui::Rgba) -> impl IntoElement {
             }
         },
     )
-    .size(px(36.))
+    .size(px(32.))
 }
 
 impl Settings {
@@ -194,7 +208,7 @@ impl Settings {
                 })
                 .relative()
                 .w(px(width))
-                .h(px(32.))
+                .h(px(BUTTON_HEIGHT - 6.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -232,6 +246,8 @@ impl Settings {
         let slide = self.tween(id, if on { 1. } else { 0. });
         let track = if on { colors.coral } else { colors.raised };
         self.pressable(id, colors, cx, move |this, _, _| this.send(event(!on)))
+            // The ring hangs past the track, so that the track ends where buttons do.
+            .mr(px(-2. * RING))
             .rounded(px(18.))
             .p(px(2.))
             .child(
@@ -283,7 +299,7 @@ impl Settings {
                 }
             })
             .w_full()
-            .h(px(40.))
+            .h(px(BUTTON_HEIGHT))
             .px(px(12.))
             .bg(colors.raised)
             .flex()
@@ -429,7 +445,7 @@ impl Settings {
             .rounded(px(10.))
             .focus_visible(move |style| style.border_color(colors.accent_text))
             .cursor_pointer()
-            .h(px(32.))
+            .h(px(BUTTON_HEIGHT))
             .px(px(10.))
             .child(painted)
             .on_mouse_down(
@@ -450,17 +466,18 @@ impl Settings {
                 this.send(Event::Change(Change::StopDelay(next)));
             }));
         let seconds = format!("{:.2} с", value as f32 / 1000.).replace('.', ",");
-        div()
-            .flex()
-            .flex_col()
+        row()
+            .child(div().whitespace_nowrap().child("Хвост записи"))
+            .child(track.flex_1())
             .child(
                 div()
+                    .w(px(44.))
                     .flex()
-                    .justify_between()
-                    .child("Хвост записи")
-                    .child(div().text_color(colors.muted).child(seconds)),
+                    .justify_end()
+                    .whitespace_nowrap()
+                    .text_color(colors.muted)
+                    .child(seconds),
             )
-            .child(track.mx(px(-RING - 1.)))
     }
 
     fn microphone(&mut self, width: f32, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -506,15 +523,15 @@ impl Settings {
             .pressable("meter", colors, cx, move |this, _, _| {
                 this.send(Event::Meter(!running))
             })
-            .h(px(40.))
+            .h(px(BUTTON_HEIGHT))
             .flex()
             .items_center()
             .justify_center();
         let check = if running {
-            check.rounded(px(20.)).w(px(40.)).child(
+            check.rounded(px(18.)).w(px(BUTTON_HEIGHT)).child(
                 div()
                     .relative()
-                    .size(px(36.))
+                    .size(px(32.))
                     .child(ring(left, colors.raised, colors.coral))
                     .child(
                         div()
@@ -529,7 +546,7 @@ impl Settings {
             )
         } else {
             check
-                .rounded(px(20.))
+                .rounded(px(18.))
                 .px(px(12.))
                 .bg(colors.raised)
                 .text_size(px(13.))
@@ -554,18 +571,18 @@ impl Settings {
                     .rounded(px(1.5))
                     .bg(bar_color)
             }));
-        let mut card = card(colors, "МИКРОФОН").child(list).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(check)
-                .child(wave),
-        );
-        if let Some(error) = error {
-            card = card.child(small(colors.accent_text, error));
-        }
-        card
+        // A complaint takes the place of the wave, so that no card changes its height; only
+        // a very long one makes the row, and with it the pair of cards, taller.
+        let beside = match error {
+            Some(error) if !running => small(colors.accent_text, error)
+                .flex_1()
+                .min_w_0()
+                .into_any_element(),
+            _ => wave.into_any_element(),
+        };
+        card(colors, "МИКРОФОН")
+            .child(row().child(div().flex_1().min_w_0().child(list)))
+            .child(row().h_auto().min_h(px(ROW)).child(check).child(beside))
     }
 
     fn text_card(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -616,11 +633,11 @@ impl Settings {
             })
             .child(div().text_color(colors.muted).child("›"));
         card(colors, "ТЕКСТ")
-            .gap(px(4.))
-            .child(line("Убирать слова-паразиты", switch))
-            .child(line("Мат", pill))
-            .child(line("Английские термины латиницей", terms))
-            .child(line("Свои слова", words))
+            .child(pair(
+                line("Убирать слова-паразиты", switch),
+                line("Английские термины латиницей", terms),
+            ))
+            .child(pair(line("Мат", pill), line("Свои слова", words)))
     }
 
     fn paste_card(&mut self, width: f32, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -637,10 +654,12 @@ impl Settings {
         let inner = width - CARD_PADDING * 2.;
         let list = self.dropdown(Menu::Paste, inner, choices, current, colors, cx);
         let tail = self.tail_slider(colors, cx);
-        card(colors, "ВСТАВКА").child(list).child(tail)
+        card(colors, "ВСТАВКА")
+            .child(row().child(div().flex_1().min_w_0().child(list)))
+            .child(tail)
     }
 
-    fn start_card(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn app_card(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let on = self.state.autostart;
         let switch = self.switch("autostart", on, colors, cx, Event::Autostart);
         // What is open, at a glance.
@@ -680,11 +699,10 @@ impl Settings {
             })
             .child(div().whitespace_nowrap().child(state))
             .child(div().text_color(colors.muted).child("›"));
-        let files = self.files_button(colors, cx);
-        card(colors, "ЗАПУСК")
-            .child(line("Запускать при входе", switch))
-            .child(line("Доступ для программ", access))
-            .child(line("Аудио и видео в текст", files))
+        card(colors, "ПРИЛОЖЕНИЕ").child(pair(
+            line("Запускать при входе", switch),
+            line("Доступ для программ", access),
+        ))
     }
 
     pub(super) fn groups(
@@ -695,25 +713,24 @@ impl Settings {
     ) -> AnyElement {
         // Built in the order Tab goes through them.
         let microphone = self.microphone(column, colors, cx);
-        let text = self.text_card(colors, cx);
         let paste = self.paste_card(column, colors, cx);
-        let start = self.start_card(colors, cx);
-        let side = |top: gpui::Div, bottom: gpui::Div| {
-            div()
-                .w(px(column))
-                .flex()
-                .flex_col()
-                .gap(px(GAP))
-                // A long error makes the card taller rather than spill out of it.
-                .child(top.min_h(px(TOP_CARD)))
-                .child(bottom.flex_1())
-        };
+        let text = self.text_card(colors, cx);
+        let app = self.app_card(colors, cx);
         div()
             .px(px(SIDE))
             .flex()
+            .flex_col()
             .gap(px(GAP))
-            .child(side(microphone, text))
-            .child(side(paste, start))
+            // Cards side by side are stretched to the taller of the two.
+            .child(
+                div()
+                    .flex()
+                    .gap(px(GAP))
+                    .child(microphone.w(px(column)))
+                    .child(paste.w(px(column))),
+            )
+            .child(text)
+            .child(app)
             .into_any_element()
     }
 }
