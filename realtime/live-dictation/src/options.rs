@@ -16,6 +16,7 @@ pub enum Change {
     Fillers(bool),
     Profanity(Profanity),
     EnglishTerms(bool),
+    Refine(bool),
     /// The whole list of the user's words.
     Words(Vec<OwnWord>),
     /// The model that has just been loaded.
@@ -32,6 +33,7 @@ impl Change {
             Self::Fillers(value) => config.fillers = value,
             Self::Profanity(value) => config.profanity = value,
             Self::EnglishTerms(value) => config.english_terms = value,
+            Self::Refine(value) => config.refine = value,
             Self::Words(value) => config.words = value,
             Self::Model(value) => config.model = value,
         }

@@ -33,6 +33,7 @@ use crate::{
     keys::{Press, spec_of},
     models::Row,
     options::Change,
+    refine,
     theme::{self, FONT, Palette, faded},
     words::Vocabulary,
 };
@@ -43,7 +44,7 @@ use models::{Look, faded_end, page_header};
 const TITLE: &str = "Настройки диктовки";
 /// The visible panel.
 const WIDTH: f32 = 720.;
-const HEIGHT: f32 = 744.;
+const HEIGHT: f32 = 808.;
 const MIN_WIDTH: f32 = 700.;
 const MIN_HEIGHT: f32 = 480.;
 /// The invisible margin around it that holds the shadow and the resize edges.
@@ -100,6 +101,10 @@ pub struct State {
     pub notice: Option<Notice>,
     /// Grows when the app wants the models page shown.
     pub show_models: u64,
+    /// The model of the second pass in memory.
+    pub refine: refine::State,
+    /// Models run on a graphics card; `None` until the engine has said.
+    pub accelerated: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,7 +384,11 @@ impl Settings {
     /// main content is little more than a window high, so its two ends are
     /// enough; the models list is scrolled to the row.
     fn scroll_to_focused(&self, window: &Window, cx: &App) {
-        const LOWER: [&str; 6] = [
+        const LOWER: [&str; 10] = [
+            "refine",
+            "download-gigaam",
+            "pause-gigaam",
+            "cancel-gigaam",
             "fillers",
             "profanity",
             "terms",

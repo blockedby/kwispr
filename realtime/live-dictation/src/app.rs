@@ -24,13 +24,14 @@ use crate::{
     hotkey,
     models::{
         self, Library, Report,
-        catalog::{Catalog, DEFAULT},
+        catalog::{Catalog, DEFAULT, REFINER},
         download,
     },
     options::{Change, Options},
     overlay::{self, Status, View},
     paste::Paster,
     recognizer::{Output, Recognizer, Text, loader},
+    refine::{self, Refiner},
     settings::{self, Settings},
     state::{Activity, Effect, Input, Machine},
     theme, tray,
@@ -40,6 +41,11 @@ use crate::{
 pub enum Event {
     Input(Input),
     Recognizer(Output),
+    Refiner(refine::Output),
+    /// Whether the engine runs models on a graphics card.
+    Accelerated(Option<bool>),
+    /// Dictation so-and-so has waited long enough for its second pass.
+    RefineLimit(u64),
     /// Registration result of a key; `registered` tells whether any key works.
     Hotkey {
         spec: String,
@@ -126,6 +132,13 @@ struct Dictation {
     machine: Machine,
     sender: Sender,
     recognizer: Recognizer,
+    refiner: Refiner,
+    /// The second model that was last asked to be in memory.
+    refine_spec: Option<models::Spec>,
+    refine_state: refine::State,
+    accelerated: Option<bool>,
+    /// The live recognizer's text of the dictation in its second pass, and when it began.
+    second: Option<(u64, String, Instant)>,
     overlay: overlay::Controller,
     tray: Option<ksni::blocking::Handle<tray::Tray>>,
     paster: mpsc::Sender<(u64, String, PasteMethod)>,
@@ -220,6 +233,7 @@ impl Dictation {
                 self.vocabulary = Vocabulary::new(&self.options.active);
             }
         }
+        self.keep_refiner();
         if idle
             && !self.capturing
             && let Some(spec) = self.requested_hotkey.take()
@@ -246,6 +260,80 @@ impl Dictation {
         }
     }
 
+    /// The second model belongs in memory while its switch is on and the live GigaAM-v4
+    /// is the model in use.
+    fn keep_refiner(&mut self) {
+        let wanted = (self.options.active.refine
+            && self.model.as_deref() == Some(DEFAULT)
+            && self.library.installed(REFINER))
+        .then(|| self.library.catalog.get(REFINER))
+        .flatten()
+        .map(|model| models::spec(&self.options.active, &self.library.store, model));
+        if wanted != self.refine_spec {
+            self.refine_state = if wanted.is_some() {
+                refine::State::Loading
+            } else {
+                refine::State::Off
+            };
+            self.refine_spec.clone_from(&wanted);
+            self.refiner.keep(wanted);
+        }
+    }
+
+    /// The live text is complete: paste it, or first ask for a better one.
+    fn finished(&mut self, id: u64, raw: String, audio: Vec<f32>, cx: &mut AsyncApp) {
+        let text = self.vocabulary.apply(&raw);
+        if self.refine_spec.is_none() || text.trim().is_empty() || !self.machine.finalizing(id) {
+            self.input(Input::Transcribed { id, text }, cx);
+            return;
+        }
+        if self.refine_state != refine::State::Ready {
+            log::info!("second pass skipped: {:?}", self.refine_state);
+            if matches!(self.refine_state, refine::State::Failed(_)) {
+                self.refine_state = refine::State::Loading;
+                self.refiner.keep(self.refine_spec.clone());
+            }
+            self.input(Input::Transcribed { id, text }, cx);
+            return;
+        }
+        let limit = refine::time_limit(audio.len(), self.accelerated == Some(true));
+        self.second = Some((id, raw, Instant::now()));
+        self.refiner.refine(id, audio);
+        self.after(limit, Event::RefineLimit(id), cx);
+        self.input(Input::Draft { id, text }, cx);
+    }
+
+    fn refiner_output(&mut self, output: refine::Output, cx: &mut AsyncApp) {
+        match output {
+            // A report about a model that is no longer wanted says nothing.
+            refine::Output::State(state) => {
+                if self.refine_spec.is_some() || state == refine::State::Off {
+                    self.refine_state = state;
+                }
+            }
+            refine::Output::Refined { id, text } => {
+                let Some((_, raw, started)) = self
+                    .second
+                    .take_if(|(second, ..)| *second == id && self.machine.refining(id))
+                else {
+                    log::info!("second pass of {id} came too late");
+                    return;
+                };
+                let text = match refine::judge(&raw, text) {
+                    Ok(full) => {
+                        log::info!("second pass took {} ms", started.elapsed().as_millis());
+                        Some(self.vocabulary.apply(&full)).filter(|t| !t.trim().is_empty())
+                    }
+                    Err(reason) => {
+                        log::info!("kept the live text: {reason}");
+                        None
+                    }
+                };
+                self.input(Input::Refined { id, text }, cx);
+            }
+        }
+    }
+
     fn tray_view(&self) -> tray::View {
         let activity = self.machine.activity();
         let wanted = &self.options.wanted;
@@ -254,6 +342,14 @@ impl Dictation {
             || self.model_ok == Some(false);
         let status = match (activity, &self.hotkey_error) {
             (Activity::Recording, _) => "Идёт запись".into(),
+            (Activity::Finishing, _)
+                if self
+                    .second
+                    .as_ref()
+                    .is_some_and(|(id, ..)| self.machine.refining(*id)) =>
+            {
+                "Уточняю".into()
+            }
             (Activity::Finishing, _) => "Распознаю".into(),
             (_, Some(error)) if !self.hotkey_registered => error.clone(),
             _ if self.file_error.is_some() => "Настройки повреждены".into(),
@@ -322,6 +418,8 @@ impl Dictation {
             loading: self.loading.clone(),
             notice: self.notice.clone(),
             show_models: self.show_models,
+            refine: self.refine_state.clone(),
+            accelerated: self.accelerated,
         }
     }
 
@@ -583,6 +681,12 @@ impl Dictation {
             }
             ModelAction::Pause(id) => self.library.pause(&id),
             ModelAction::Cancel(id) => self.library.cancel(&id),
+            ModelAction::Delete(id) if id == REFINER && self.options.wanted.refine => {
+                self.notice = Some(Notice {
+                    text: "Эта модель уточняет текст. Сначала выключите уточнение.".into(),
+                    bad: true,
+                });
+            }
             ModelAction::Delete(id) => {
                 let used = [&self.model, &self.loading]
                     .into_iter()
@@ -693,10 +797,7 @@ impl Dictation {
                     }
                 }
             }
-            Output::Done { id, text } => {
-                let text = self.vocabulary.apply(&text.all());
-                self.input(Input::Transcribed { id, text }, cx);
-            }
+            Output::Done { id, text, audio } => self.finished(id, text.all(), audio, cx),
             Output::Failed { id, failure } => {
                 self.input(Input::Failed { id, failure }, cx);
             }
@@ -744,6 +845,10 @@ impl Dictation {
             Effect::Discard(id) => {
                 self.recognizer.cancel(id);
                 self.stop_capture();
+            }
+            Effect::Refine { text, .. } => {
+                let view = View::text(&text, text.clone(), Status::Refining);
+                self.show(view, cx);
             }
             // Into its own window there is nothing to paste: show it there.
             Effect::Paste { id, text } if self.settings_focused(cx) => {
@@ -842,6 +947,18 @@ impl Dictation {
         match event {
             Event::Input(input) => self.input(input, cx),
             Event::Recognizer(output) => self.recognizer_output(output, cx),
+            Event::Refiner(output) => self.refiner_output(output, cx),
+            Event::Accelerated(accelerated) => {
+                log::info!("graphics card for models: {accelerated:?}");
+                self.accelerated = accelerated;
+            }
+            Event::RefineLimit(id) => {
+                if self.machine.refining(id) {
+                    log::info!("kept the live text: the second pass took too long");
+                    self.second = None;
+                    self.input(Input::Refined { id, text: None }, cx);
+                }
+            }
             Event::Library(report) => self.report(report),
             Event::Model(action) => self.model_action(action),
             Event::ResetSettings => self.reset_settings(),
@@ -967,6 +1084,13 @@ fn describe(input: &Input) -> String {
                 text.chars().count()
             )
         }
+        Input::Draft { id, text } => {
+            format!("Draft {{ id: {id}, chars: {} }}", text.chars().count())
+        }
+        Input::Refined { id, text } => {
+            let chars = text.as_ref().map(|t| t.chars().count());
+            format!("Refined {{ id: {id}, chars: {chars:?} }}")
+        }
         other => format!("{other:?}"),
     }
 }
@@ -1015,6 +1139,15 @@ pub fn run(
     let load = loader(config.engine(), config.ort_library.clone());
     let recognizer = Recognizer::spawn(load, move |output| {
         let _ = results.unbounded_send(Event::Recognizer(output));
+    });
+    let results = sender.clone();
+    let refiner = Refiner::spawn(refine::loader(config.engine()), move |output| {
+        let _ = results.unbounded_send(Event::Refiner(output));
+    });
+    let results = sender.clone();
+    let engine = config.engine();
+    std::thread::spawn(move || {
+        let _ = results.unbounded_send(Event::Accelerated(engine.accelerated()));
     });
     let results = sender.clone();
     let mut library = Library::new(
@@ -1079,6 +1212,11 @@ pub fn run(
                 path,
                 sender,
                 recognizer,
+                refiner,
+                refine_spec: None,
+                refine_state: Default::default(),
+                accelerated: None,
+                second: None,
                 overlay: Default::default(),
                 tray,
                 paster,

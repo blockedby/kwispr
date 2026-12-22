@@ -8,6 +8,8 @@ use std::path::Path;
 use serde::Deserialize;
 
 /// The model that is recommended and needs neither a GPU nor the engine.
+/// The model of the second pass: GigaAM-v4 without streaming.
+pub const REFINER: &str = "gigaam-v4-e2e-rnnt";
 pub const DEFAULT: &str = "gigaam-v4";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

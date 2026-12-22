@@ -35,6 +35,8 @@ pub enum Status {
     #[default]
     Listening,
     Finishing,
+    /// The live text stays up while the second pass improves it.
+    Refining,
     Error(String),
 }
 
@@ -197,6 +199,7 @@ impl Render for Overlay {
                 .items_end()
                 .child(compact(levels, bars, label));
         }
+        let refining = view.status == Status::Refining;
         let (bars, levels, text, color, dim_from) = match view.status {
             Status::Error(message) => (colors.coral, [0.; 5], message, colors.accent_text, None),
             status => {
@@ -247,7 +250,16 @@ impl Render for Overlay {
                             div()
                                 .flex_shrink_0()
                                 .child(StyledText::new(text).with_highlights(dimmed)),
-                        ),
+                        )
+                        // A line of its own, so that the text above does not wrap anew.
+                        .children(refining.then(|| {
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .text_color(colors.muted)
+                                .child("уточняю…")
+                        })),
                 ),
         )
     }

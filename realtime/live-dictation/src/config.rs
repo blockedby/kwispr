@@ -64,6 +64,8 @@ pub struct Config {
     pub profanity: Profanity,
     /// The builtin English terms are written in Latin.
     pub english_terms: bool,
+    /// After the release the full GigaAM-v4 recognizes the recording once more.
+    pub refine: bool,
     /// PCI device id for the overlay, such as "0x2208"; empty lets GPUI choose.
     pub gpu_id: String,
     /// The user's own words; they apply whether or not the builtin terms do.
@@ -107,6 +109,7 @@ impl Default for Config {
             fillers: true,
             profanity: Profanity::Off,
             english_terms: true,
+            refine: false,
             gpu_id: String::new(),
             words: Vec::new(),
         }
@@ -223,6 +226,7 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         old.english_terms != new.english_terms,
         value(new.english_terms),
     );
+    change("refine", old.refine != new.refine, value(new.refine));
     change(
         "words",
         old.words != new.words,
@@ -406,9 +410,10 @@ mod tests {
         // A file from before these keys existed.
         std::fs::write(&path, "hotkey = \"F8\"\nfillers = false\n").unwrap();
         let old = Config::load(&path).unwrap();
-        assert!(old.english_terms && old.words.is_empty());
+        assert!(old.english_terms && old.words.is_empty() && !old.refine);
         let new = Config {
             english_terms: false,
+            refine: true,
             words: vec![word("Vercel", &["версель", "весел"]), word("a \"b\"", &[])],
             ..old.clone()
         };

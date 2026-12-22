@@ -16,6 +16,7 @@ mod options;
 mod overlay;
 mod paste;
 mod recognizer;
+mod refine;
 mod sample;
 mod settings;
 mod state;

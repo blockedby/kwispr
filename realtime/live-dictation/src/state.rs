@@ -39,6 +39,16 @@ pub enum Input {
         id: u64,
         text: String,
     },
+    /// The live text, to be pasted unless a second pass gives a better one.
+    Draft {
+        id: u64,
+        text: String,
+    },
+    /// The second pass is over; `None` leaves the draft: it failed or took too long.
+    Refined {
+        id: u64,
+        text: Option<String>,
+    },
     Failed {
         id: u64,
         failure: Failure,
@@ -60,6 +70,11 @@ pub enum Effect {
     Finalize(u64),
     /// Stop the microphone and drop whatever was recorded.
     Discard(u64),
+    /// Keep the draft on screen while the second pass runs.
+    Refine {
+        id: u64,
+        text: String,
+    },
     Paste {
         id: u64,
         text: String,
@@ -76,7 +91,7 @@ pub enum Activity {
     Finishing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Phase {
     Idle,
     /// `pressed` is set when the hotkey started it, so only then a release stops it.
@@ -85,6 +100,10 @@ enum Phase {
     },
     Stopping,
     Finalizing,
+    /// The second pass runs; `draft` is what it may improve.
+    Refining {
+        draft: String,
+    },
     Pasting,
 }
 
@@ -116,11 +135,23 @@ impl Machine {
         self.phase == Phase::Idle
     }
 
+    /// Dictation `id` waits for its second pass.
+    pub fn refining(&self, id: u64) -> bool {
+        id == self.id && matches!(self.phase, Phase::Refining { .. })
+    }
+
+    /// Dictation `id` waits for its live text.
+    pub fn finalizing(&self, id: u64) -> bool {
+        id == self.id && self.phase == Phase::Finalizing
+    }
+
     pub fn activity(&self) -> Activity {
         match self.phase {
             Phase::Idle => Activity::Idle,
             Phase::Recording { .. } => Activity::Recording,
-            Phase::Stopping | Phase::Finalizing | Phase::Pasting => Activity::Finishing,
+            Phase::Stopping | Phase::Finalizing | Phase::Refining { .. } | Phase::Pasting => {
+                Activity::Finishing
+            }
         }
     }
 
@@ -131,14 +162,23 @@ impl Machine {
     }
 
     fn start(&mut self, pressed: Option<Duration>) -> Vec<Effect> {
-        if self.phase != Phase::Idle {
+        let mut effects = Vec::new();
+        match &mut self.phase {
+            Phase::Idle => {}
+            // The wait for a better text ends here: the previous dictation is pasted as it
+            // is, ahead of anything the new one will give.
+            Phase::Refining { draft } => effects.push(Effect::Paste {
+                id: self.id,
+                text: std::mem::take(draft),
+            }),
             // The previous dictation is still being finished: nothing changes.
-            return Vec::new();
+            _ => return effects,
         }
         self.id += 1;
         self.heard = false;
         self.phase = Phase::Recording { pressed };
-        vec![Effect::Start(self.id)]
+        effects.push(Effect::Start(self.id));
+        effects
     }
 
     fn stop(&mut self) -> Vec<Effect> {
@@ -175,13 +215,14 @@ impl Machine {
                 (_, false) => self.start(Some(at)),
                 (Mode::Hold, true) => Vec::new(),
             },
-            Input::KeyUp { at } => match (self.mode, self.phase) {
+            Input::KeyUp { at } => match (self.mode, &self.phase) {
                 (
                     Mode::Hold,
                     Phase::Recording {
                         pressed: Some(since),
                     },
                 ) => {
+                    let since = *since;
                     if !self.heard && at.saturating_sub(since) < SHORT_TAP {
                         self.cancel()
                     } else {
@@ -226,6 +267,25 @@ impl Machine {
                 } else {
                     self.phase = Phase::Pasting;
                     vec![Effect::Paste { id, text }]
+                }
+            }
+            Input::Draft { id, text } if id == self.id && self.phase == Phase::Finalizing => {
+                self.phase = Phase::Refining {
+                    draft: text.clone(),
+                };
+                vec![Effect::Refine { id, text }]
+            }
+            Input::Refined { id, text } if id == self.id => {
+                match std::mem::replace(&mut self.phase, Phase::Pasting) {
+                    Phase::Refining { draft } => vec![Effect::Paste {
+                        id,
+                        text: text.unwrap_or(draft),
+                    }],
+                    // Late: the draft is gone already.
+                    other => {
+                        self.phase = other;
+                        Vec::new()
+                    }
                 }
             }
             Input::Pasted { id, error } if id == self.id && self.phase == Phase::Pasting => {
@@ -375,6 +435,86 @@ mod tests {
         up(&mut m, 1000);
         m.handle(Input::StopDelayElapsed(1));
         assert_eq!(m.handle(text(1, "  ")), [Effect::Hide]);
+        assert!(m.is_idle());
+    }
+
+    /// A dictation up to the start of its second pass.
+    fn drafted(m: &mut Machine, ms: u64, id: u64) {
+        down(m, ms);
+        up(m, ms + 1000);
+        m.handle(Input::StopDelayElapsed(id));
+        let effects = m.handle(Input::Draft {
+            id,
+            text: "черновик".into(),
+        });
+        assert_eq!(
+            effects,
+            [Effect::Refine {
+                id,
+                text: "черновик".into()
+            }]
+        );
+        assert_eq!(m.activity(), Activity::Finishing);
+    }
+
+    fn refined(id: u64, text: Option<&str>) -> Input {
+        Input::Refined {
+            id,
+            text: text.map(Into::into),
+        }
+    }
+
+    fn paste(id: u64, text: &str) -> Effect {
+        Effect::Paste {
+            id,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn the_second_pass_is_pasted_once() {
+        let mut m = Machine::new(Mode::Hold);
+        drafted(&mut m, 0, 1);
+        assert_eq!(m.handle(refined(1, Some("точнее"))), [paste(1, "точнее")]);
+        // The time limit fires afterwards, or the other way round: nothing more happens.
+        assert_eq!(m.handle(refined(1, None)), []);
+        assert_eq!(m.handle(pasted(1)), [Effect::Hide]);
+        assert_eq!(m.handle(refined(1, Some("поздно"))), []);
+        assert!(m.is_idle());
+    }
+
+    #[test]
+    fn a_failed_or_slow_second_pass_leaves_the_draft() {
+        let mut m = Machine::new(Mode::Hold);
+        drafted(&mut m, 0, 1);
+        assert_eq!(m.handle(refined(1, None)), [paste(1, "черновик")]);
+        assert_eq!(m.handle(refined(1, Some("поздно"))), []);
+    }
+
+    #[test]
+    fn a_press_during_the_second_pass_pastes_the_draft_and_records() {
+        let mut m = Machine::new(Mode::Hold);
+        drafted(&mut m, 0, 1);
+        assert_eq!(down(&mut m, 2000), [paste(1, "черновик"), Effect::Start(2)]);
+        // Neither the old result nor the old paste touches the new dictation.
+        assert_eq!(m.handle(refined(1, Some("поздно"))), []);
+        assert_eq!(m.handle(pasted(1)), []);
+        assert_eq!(up(&mut m, 3000), [Effect::DelayStop(2)]);
+        finish(&mut m, 2);
+    }
+
+    #[test]
+    fn cancelling_during_the_second_pass_pastes_nothing() {
+        let mut m = Machine::new(Mode::Toggle);
+        m.handle(Input::Start);
+        m.handle(Input::Stop);
+        m.handle(Input::StopDelayElapsed(1));
+        m.handle(Input::Draft {
+            id: 1,
+            text: "да".into(),
+        });
+        assert_eq!(m.handle(Input::Cancel), [Effect::Discard(1), Effect::Hide]);
+        assert_eq!(m.handle(refined(1, Some("да"))), []);
         assert!(m.is_idle());
     }
 

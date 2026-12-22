@@ -94,6 +94,8 @@ pub enum Output {
     Done {
         id: u64,
         text: Text,
+        /// Everything that was recorded, tail included.
+        audio: Vec<f32>,
     },
     Failed {
         id: u64,
@@ -187,6 +189,7 @@ impl Recognizer {
                     ready: None,
                     current: 0,
                     pending: Vec::new(),
+                    recorded: Vec::new(),
                     text: Text::default(),
                 };
                 for command in receiver {
@@ -238,6 +241,8 @@ struct Worker<O> {
     /// The running dictation, or 0.
     current: u64,
     pending: Vec<f32>,
+    /// The whole audio of the running dictation, for a second look at it.
+    recorded: Vec<f32>,
     text: Text,
 }
 
@@ -386,11 +391,13 @@ impl<O: FnMut(Output)> Worker<O> {
         session.reset();
         self.current = id;
         self.pending.clear();
+        self.recorded.clear();
         self.text = Text::default();
     }
 
     fn audio(&mut self, samples: Vec<f32>) {
         let before = self.text.clone();
+        self.recorded.extend_from_slice(&samples);
         self.pending.extend(samples);
         let Some((_, Some(session))) = &mut self.active else {
             return;
@@ -437,6 +444,7 @@ impl<O: FnMut(Output)> Worker<O> {
                 let output = Output::Done {
                     id: self.current,
                     text: std::mem::take(&mut self.text),
+                    audio: std::mem::take(&mut self.recorded),
                 };
                 (self.output)(output);
                 self.ended();
@@ -465,6 +473,7 @@ impl<O: FnMut(Output)> Worker<O> {
     fn ended(&mut self) {
         self.current = 0;
         self.pending.clear();
+        self.recorded = Vec::new();
         if let Some((spec, loaded)) = self.ready.take() {
             self.replace(spec, loaded);
         }
@@ -559,6 +568,8 @@ mod tests {
             loads: Arc<Mutex<Vec<String>>>,
             failures: Failures,
             gate: Arc<Mutex<()>>,
+            /// Samples each finished dictation came with.
+            audio: Arc<Mutex<Vec<usize>>>,
         }
 
         fn rig() -> Rig {
@@ -579,6 +590,8 @@ mod tests {
                     None => Ok(Box::new(Fake(spec.id.clone())) as Session),
                 }
             });
+            let audio: Arc<Mutex<Vec<usize>>> = Arc::default();
+            let heard = audio.clone();
             let (sender, out) = mpsc::channel();
             let recognizer = Recognizer::spawn(load, move |output| {
                 let said = match output {
@@ -589,7 +602,10 @@ mod tests {
                         format!("failed {id}, active {}", active.unwrap_or_default())
                     }
                     Output::Text { .. } => return,
-                    Output::Done { text, .. } => format!("done {}", text.all()),
+                    Output::Done { text, audio, .. } => {
+                        heard.lock().unwrap().push(audio.len());
+                        format!("done {}", text.all())
+                    }
                     Output::Failed { failure, .. } => format!("error {failure:?}"),
                 };
                 let _ = sender.send(said);
@@ -600,6 +616,7 @@ mod tests {
                 loads,
                 failures,
                 gate,
+                audio,
             }
         }
 
@@ -621,6 +638,25 @@ mod tests {
                 self.recognizer.audio(id, vec![0.0; 100]);
                 self.recognizer.finish(id);
             }
+        }
+
+        #[test]
+        fn a_dictation_comes_with_its_own_audio() {
+            let rig = rig();
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a", "ready a"]);
+            rig.recognizer.start(1);
+            rig.recognizer.audio(1, vec![0.0; 3000]);
+            rig.recognizer.audio(1, vec![0.0; 100]);
+            rig.recognizer.finish(1);
+            rig.expect(&["done a"]);
+            // A dictation that was cancelled leaves nothing behind for the next one.
+            rig.recognizer.start(2);
+            rig.recognizer.audio(2, vec![0.0; 500]);
+            rig.recognizer.cancel(2);
+            rig.dictate(3);
+            rig.expect(&["done a"]);
+            assert_eq!(*rig.audio.lock().unwrap(), [3100, 100]);
         }
 
         #[test]

@@ -195,7 +195,7 @@ impl Settings {
         bar
     }
 
-    fn switch(
+    pub(super) fn switch(
         &mut self,
         id: &'static str,
         on: bool,

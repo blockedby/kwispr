@@ -3,7 +3,11 @@
 use super::*;
 use crate::{
     app::ModelAction,
-    models::{Row, Status, catalog::DEFAULT, download::bytes_text},
+    models::{
+        Row, Status,
+        catalog::{DEFAULT, REFINER},
+        download::bytes_text,
+    },
 };
 use gpui::{ElementId, linear_color_stop, linear_gradient};
 
@@ -630,6 +634,49 @@ impl Settings {
             cx,
             |this, window, cx| this.show_page(Some(Sub::Models), window, cx),
         );
+        let model_line = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.muted)
+                                    .child("МОДЕЛЬ"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(if bad {
+                                colors.accent_text
+                            } else {
+                                colors.muted
+                            })
+                            .child(trait_line),
+                    ),
+            )
+            .child(open);
+        let refinement = self.refinement(colors, cx);
         div()
             .px(px(SIDE))
             .pt(px(GAP))
@@ -642,46 +689,9 @@ impl Settings {
                     .px(px(CARD_PADDING))
                     .py(px(10.))
                     .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(colors.muted)
-                                            .child("МОДЕЛЬ"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(15.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(name),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(if bad {
-                                        colors.accent_text
-                                    } else {
-                                        colors.muted
-                                    })
-                                    .child(trait_line),
-                            ),
-                    )
-                    .child(open),
+                    .flex_col()
+                    .child(model_line)
+                    .children(refinement),
             )
             .into_any_element()
     }
@@ -723,6 +733,129 @@ pub(super) fn faded_end(scroll: impl IntoElement, colors: Palette) -> gpui::Div 
                 linear_color_stop(faded(colors.base, 0.), 1.),
             )),
     )
+}
+
+/// What stands under the switch of the second pass: its words, and whether they are a
+/// complaint.
+fn refine_hint(
+    on: bool,
+    selected: Option<&str>,
+    full: &Row,
+    state: &refine::State,
+    accelerated: Option<bool>,
+) -> (String, bool) {
+    let mut text = "Текст станет точнее и появится чуть позже.".to_string();
+    if accelerated == Some(false) {
+        text =
+            "Текст станет точнее. Без подходящей видеокарты его придётся заметно подождать.".into();
+    }
+    if selected != Some(DEFAULT) {
+        return (format!("{text} Работает с моделью GigaAM-v4."), false);
+    }
+    if full.status == Status::Installed {
+        return match state {
+            refine::State::Failed(why) if on => (format!("{why}. Вставляется живой текст."), true),
+            refine::State::Loading if on => ("Модель для уточнения загружается…".into(), false),
+            _ => (text, false),
+        };
+    }
+    if !on {
+        let size = bytes_text(full.size);
+        return (format!("{text} Понадобится скачать ещё {size}."), false);
+    }
+    let of = |done: u64| format!("{} из {}", bytes_text(done), bytes_text(full.size));
+    match &full.status {
+        Status::Loading { done, .. } => (format!("Скачивается модель: {}", of(*done)), false),
+        Status::Queued => ("Модель в очереди на скачивание.".into(), false),
+        Status::Paused { done } => (format!("Пауза · скачано {}", of(*done)), false),
+        Status::Verifying | Status::Checking => ("Модель проверяется…".into(), false),
+        Status::Failed { message, .. } => (message.clone(), true),
+        Status::Foreign => (meta(full).0, true),
+        _ => ("Для этого нужна модель «GigaAM-v4 полная».".into(), false),
+    }
+}
+
+impl Settings {
+    /// The switch of the second pass, with the way to the model it needs.
+    fn refinement(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let full = self.state.models.iter().find(|r| r.id == REFINER)?.clone();
+        let on = self.state.config.refine;
+        let selected = self.state.model.as_deref();
+        let applies = selected == Some(DEFAULT);
+        let (hint, bad) = refine_hint(
+            on,
+            selected,
+            &full,
+            &self.state.refine,
+            self.state.accelerated,
+        );
+        let switch = self.switch("refine", on, colors, cx, |on| {
+            Event::Change(Change::Refine(on))
+        });
+        let fetch = (on && applies)
+            .then(|| match &full.status {
+                Status::Absent => Some((
+                    "download",
+                    format!("Скачать {}", bytes_text(full.size)),
+                    Look::Primary,
+                    ModelAction::Download as fn(String) -> ModelAction,
+                )),
+                Status::Loading { .. } => Some((
+                    "pause",
+                    "Пауза".into(),
+                    Look::Plain,
+                    ModelAction::Pause as _,
+                )),
+                Status::Queued => Some((
+                    "cancel",
+                    "Отменить".into(),
+                    Look::Quiet,
+                    ModelAction::Cancel as _,
+                )),
+                Status::Paused { .. } | Status::Failed { .. } => Some((
+                    "download",
+                    "Продолжить".into(),
+                    Look::Plain,
+                    ModelAction::Download as _,
+                )),
+                _ => None,
+            })
+            .flatten()
+            .map(|(name, label, look, action)| {
+                self.act(REFINER, name, label, look, action, colors, cx)
+            });
+        Some(
+            div()
+                .mt(px(8.))
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(colors.raised)
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().child("Уточнять текст после отпускания"))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(if bad {
+                                    colors.accent_text
+                                } else {
+                                    colors.muted
+                                })
+                                .child(hint),
+                        ),
+                )
+                .children(fetch)
+                .child(switch),
+        )
+    }
 }
 
 /// A left arrow drawn with strokes: the bundled font's glyph is thin.
