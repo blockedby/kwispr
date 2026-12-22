@@ -4,7 +4,7 @@
 
 LIVE_ORT=onnxruntime-linux-x64-1.32.0
 LIVE_ORT_URL=https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/$LIVE_ORT.tgz
-# The same pin as packaging/arch/PKGBUILD.in.
+# The same pin as packaging/arch/PKGBUILD.in; tests/test_release_workflow.py compares them.
 LIVE_ORT_SHA256=bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
 
 live_cache() {

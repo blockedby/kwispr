@@ -231,11 +231,6 @@ class LiveInstallTest(unittest.TestCase):
             self.assertFalse(gone.exists(), gone)
         self.assertEqual(self.snapshot(before), before)
 
-    def test_package_uses_the_same_onnx_runtime_pin(self) -> None:
-        library = (REPO_ROOT / "realtime/scripts/live-lib.sh").read_text()
-        pin = library.split("LIVE_ORT_SHA256=")[1].split()[0]
-        self.assertIn(pin, (REPO_ROOT / "packaging/arch/PKGBUILD.in").read_text())
-
 
 if __name__ == "__main__":
     unittest.main()
