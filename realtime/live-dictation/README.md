@@ -59,6 +59,22 @@ kwispr-live --print-config
 kwispr-live [--full-speed] [--model ID] --wav file.wav...   # 16 kHz mono PCM16
 ```
 
+## Audio and video files
+
+«Расшифровать файл…» in the tray, «Аудио и видео в текст» in the window, or
+`kwispr-live --transcribe FILE…`. Files come from the system dialog or by dropping them on the
+page. They are transcribed one at a time with the model that answers other programs, or another
+installed one; dictation goes first. A file with several sound tracks asks which (from 1).
+
+Results are saved as TXT, Markdown, SRT and JSON into a folder of their own under
+`Kwispr/Transcriptions` in the XDG documents folder; nothing is overwritten. The queue lives as
+long as the app: it goes on with the window closed, and a retry continues where it stopped.
+Needs `ffmpeg` and `ffprobe`.
+
+Times are the model's own: words for GigaAM-v4 (both variants), tokens or words for Parakeet,
+segments for Whisper. Qwen3-ASR, Voxtral and Canary give none, so their times are those of the
+pieces of at most 20 s a recording is cut into.
+
 ## Models
 
 The catalogue is `catalog.json`: the live GigaAM-v4, the full GigaAM-v4 and every model of

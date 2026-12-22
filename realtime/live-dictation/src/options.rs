@@ -32,6 +32,8 @@ pub enum Change {
     Words(Vec<OwnWord>),
     /// The settings of the API.
     Remote(Box<Remote>),
+    /// The model for files; empty is the default.
+    FileModel(String),
     /// The model that has just been loaded.
     Model(String),
 }
@@ -56,6 +58,7 @@ impl Change {
             Self::Words(value) => config.words = value,
             Self::Remote(value) => config.remote = *value,
             Self::Model(value) => config.model = value,
+            Self::FileModel(value) => config.file_model = value,
         }
     }
 }

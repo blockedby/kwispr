@@ -976,7 +976,7 @@ impl Settings {
 }
 
 /// A left arrow drawn with strokes: the bundled font's glyph is thin.
-fn arrow(color: gpui::Rgba) -> impl IntoElement {
+pub(super) fn arrow(color: gpui::Rgba) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {

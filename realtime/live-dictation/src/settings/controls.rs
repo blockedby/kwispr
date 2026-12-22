@@ -680,9 +680,11 @@ impl Settings {
             })
             .child(div().whitespace_nowrap().child(state))
             .child(div().text_color(colors.muted).child("›"));
+        let files = self.files_button(colors, cx);
         card(colors, "ЗАПУСК")
             .child(line("Запускать при входе", switch))
             .child(line("Доступ для программ", access))
+            .child(line("Аудио и видео в текст", files))
     }
 
     pub(super) fn groups(

@@ -85,6 +85,8 @@ impl Settings {
                     colors.muted,
                     if busy {
                         "Сначала закончите диктовку, потом перезапустите.".into()
+                    } else if self.state.files.iter().any(|file| file.active()) {
+                        "Идёт расшифровка файлов: перезапустить можно, когда она закончится.".into()
                     } else {
                         "Чтобы работать в ней, перезапустите Kwispr Live.".into()
                     },

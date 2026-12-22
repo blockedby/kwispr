@@ -3,7 +3,7 @@
 
 use std::io::{self, Read, Write};
 
-use crate::{Event, SegmentId, Transcript};
+use crate::{Event, SegmentId, Transcript, Word};
 
 pub const LOAD: u8 = b'L';
 /// The live GigaAM-v4 on CUDA; see [`LoadGigaam`].
@@ -95,7 +95,7 @@ impl LoadGigaam {
     }
 }
 
-/// Events without word timings, which dictation has no use for.
+/// Word timings travel with final captions only; partial ones have no use for them.
 pub fn encode_events(events: &[Event]) -> Vec<u8> {
     let mut out = Vec::new();
     for event in events {
@@ -115,6 +115,14 @@ pub fn encode_events(events: &[Event]) -> Vec<u8> {
         out.extend(t.start_ms.to_le_bytes());
         out.extend(t.end_ms.to_le_bytes());
         out.extend(t.text.as_bytes());
+        let words = if kind == 1 { &t.words[..] } else { &[] };
+        out.extend((words.len() as u32).to_le_bytes());
+        for w in words {
+            out.extend(w.start_ms.to_le_bytes());
+            out.extend(w.end_ms.to_le_bytes());
+            out.extend((w.text.len() as u32).to_le_bytes());
+            out.extend(w.text.as_bytes());
+        }
     }
     out
 }
@@ -134,13 +142,23 @@ pub fn decode_events(mut payload: &[u8]) -> Option<Vec<Event>> {
         let (stable, length) = (word(&mut payload)?, word(&mut payload)?);
         let (start_ms, end_ms) = (long(&mut payload)?, long(&mut payload)?);
         let text = String::from_utf8(take(&mut payload, length as usize)?.to_vec()).ok()?;
+        let mut words = Vec::new();
+        for _ in 0..word(&mut payload)? {
+            let (start_ms, end_ms) = (long(&mut payload)?, long(&mut payload)?);
+            let length = word(&mut payload)? as usize;
+            words.push(Word {
+                text: String::from_utf8(take(&mut payload, length)?.to_vec()).ok()?,
+                start_ms,
+                end_ms,
+            });
+        }
         let transcript = Transcript {
             segment: SegmentId { generation, index },
             start_ms,
             end_ms,
             stable_len: (stable as usize).min(text.len()),
             text,
-            words: Vec::new(),
+            words,
         };
         events.push(match kind {
             0 => Event::Partial(transcript),
@@ -185,8 +203,18 @@ mod tests {
         write(&mut pipe, OK, &encode_events(std::slice::from_ref(&event))).unwrap();
         let (kind, payload) = read(&mut pipe.as_slice()).unwrap();
         assert_eq!(kind, OK);
-        assert_eq!(decode_events(&payload), Some(vec![event]));
+        assert_eq!(decode_events(&payload), Some(vec![event.clone()]));
         assert_eq!(decode_events(&payload[..payload.len() - 1]), None);
+        let Event::Partial(mut timed) = event else {
+            unreachable!()
+        };
+        timed.words = vec![Word {
+            text: "да".into(),
+            start_ms: 3,
+            end_ms: 4,
+        }];
+        let timed = [Event::Final(timed)];
+        assert_eq!(decode_events(&encode_events(&timed)), Some(timed.to_vec()));
 
         let load = Load {
             model: "/m/a b.gguf".into(),

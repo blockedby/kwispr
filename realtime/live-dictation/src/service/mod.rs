@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use speech_core::{Event, StreamingSession, pieces, remote::LoadError};
+use speech_core::{Event, StreamingSession, Transcript, Word, pieces, remote::LoadError};
 
 use crate::{
     config::Config,
@@ -35,7 +35,7 @@ pub const PLACES: usize = 4;
 const IDLE: Duration = Duration::from_secs(5 * 60);
 /// Longer recordings are cut at quiet places into pieces of at most this, in samples. Every
 /// model takes as much, and a dictation waits no longer than one piece takes.
-const PIECE: usize = 20 * speech_core::SAMPLE_RATE as usize;
+pub const PIECE: usize = 20 * speech_core::SAMPLE_RATE as usize;
 /// What a live model is fed at once, as in dictation.
 const PACKET: usize = 2560;
 /// How often the worker looks around while it waits.
@@ -109,9 +109,11 @@ fn gigaam_speaks(id: &str, language: &str) -> bool {
 struct Job {
     spec: Spec,
     samples: Vec<f32>,
-    vocabulary: Vocabulary,
-    reply: mpsc::Sender<Result<String, Error>>,
+    reply: mpsc::Sender<Result<Vec<Timed>, Error>>,
 }
+
+/// A final caption and where in the recording its own clock starts, in milliseconds.
+type Timed = (u64, Transcript);
 
 struct Shared {
     /// The settings dictation works with now.
@@ -180,6 +182,11 @@ impl Service {
         self.shared.release.store(true, Ordering::SeqCst);
     }
 
+    /// The settings in use now.
+    pub fn config(&self) -> Config {
+        self.settings().0
+    }
+
     fn settings(&self) -> (Config, Store) {
         let config = self
             .shared
@@ -217,10 +224,15 @@ impl Service {
 
     /// The name of the model that answers a request now.
     pub fn answers(&self) -> Option<String> {
-        let (config, store) = self.settings();
-        if config.remote.enabled {
+        if self.settings().0.remote.enabled {
             return Some("через API".into());
         }
+        self.local()
+    }
+
+    /// The name of the default model on this computer, which files go to.
+    pub fn local(&self) -> Option<String> {
+        let (config, store) = self.settings();
         let id = self.default_id(&config, &store)?;
         self.shared.catalog.get(&id).map(|m| m.name.clone())
     }
@@ -247,25 +259,25 @@ impl Service {
     }
 }
 
-impl Place {
-    /// Waits for its turn and recognizes. Never downloads anything.
-    pub fn transcribe(self, request: Request) -> Result<Transcription, Error> {
-        let service = &self.service;
-        let (config, store) = service.settings();
-        let catalog = &service.shared.catalog;
-        let id = match request.model.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(name) if ANY.contains(&name) => None,
-            Some(name) => Some(name),
-        };
-        // The API hears a recording only if the user chose it, or the request names it.
-        let api = match id {
-            None => config.remote.enabled,
-            Some(id) => id == remote::ID && config.remote.configured(),
-        };
-        if api {
-            return through_api(&config, request);
-        }
+/// The model chosen for a request and how to load it.
+#[derive(Clone)]
+pub struct Chosen {
+    pub id: String,
+    spec: Spec,
+}
+
+/// The model a request names; the habitual names mean the default.
+fn named(name: Option<&str>) -> Option<&str> {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty() && !ANY.contains(name))
+}
+
+impl Service {
+    /// Settles which installed model answers, never the API; `None` and the habitual names are the default.
+    pub fn choose(&self, name: Option<&str>, language: Option<&str>) -> Result<Chosen, Error> {
+        let (config, store) = self.settings();
+        let catalog = &self.shared.catalog;
+        let id = named(name);
         let model = match id {
             Some(id) => {
                 let model = catalog
@@ -276,14 +288,14 @@ impl Place {
                 }
                 model
             }
-            None => service
+            None => self
                 .default_id(&config, &store)
                 .and_then(|id| catalog.get(&id))
                 .ok_or(Error::NoModel)?,
         };
         let mut spec = models::spec(&config, &store, model);
-        let language = request.language.filter(|l| !l.is_empty());
-        if let Some(language) = &language
+        let language = language.filter(|l| !l.is_empty());
+        if let Some(language) = language
             && model.id.starts_with("gigaam")
             && !gigaam_speaks(&model.id, language)
         {
@@ -295,23 +307,76 @@ impl Place {
             if let Some(language) = language
                 && model.kind == Kind::Gguf
             {
-                load.language = language;
+                load.language = language.to_owned();
             }
         }
+        Ok(Chosen {
+            id: model.id.clone(),
+            spec,
+        })
+    }
+
+    /// Waits for the model's turn and recognizes.
+    fn send(&self, chosen: &Chosen, samples: Vec<f32>) -> Result<Vec<Timed>, Error> {
         let (reply, answer) = mpsc::channel();
-        service
-            .jobs
+        self.jobs
             .send(Job {
-                spec,
-                samples: request.samples,
-                vocabulary: Vocabulary::new(&config),
+                spec: chosen.spec.clone(),
+                samples,
                 reply,
             })
             .map_err(|_| Error::Recognition)?;
-        let text = answer.recv().map_err(|_| Error::Recognition)??;
+        answer.recv().map_err(|_| Error::Recognition)?
+    }
+
+    /// The raw words of one stretch of a long file, timed from its start. Requests of
+    /// other programs take their turns between stretches.
+    pub fn words(&self, chosen: &Chosen, samples: Vec<f32>) -> Result<Vec<Word>, Error> {
+        let whole = samples.len() as u64 * 1000 / u64::from(speech_core::SAMPLE_RATE);
+        let mut words = Vec::new();
+        for (offset, caption) in self.send(chosen, samples)? {
+            if caption.words.is_empty() {
+                // Only the bounds of what was recognized are known.
+                let end = caption.end_ms.min(whole.saturating_sub(offset));
+                words.push(Word {
+                    start_ms: offset + caption.start_ms.min(end),
+                    end_ms: offset + end,
+                    text: caption.text,
+                });
+            } else {
+                words.extend(caption.words.into_iter().map(|w| Word {
+                    start_ms: offset + w.start_ms,
+                    end_ms: offset + w.end_ms,
+                    text: w.text,
+                }));
+            }
+        }
+        Ok(words)
+    }
+}
+
+impl Place {
+    /// Waits for its turn and recognizes. Never downloads anything.
+    pub fn transcribe(self, request: Request) -> Result<Transcription, Error> {
+        let service = &self.service;
+        let config = service.settings().0;
+        // The API hears a recording only if the user chose it, or the request names it.
+        let api = match named(request.model.as_deref()) {
+            None => config.remote.enabled,
+            Some(id) => id == remote::ID && config.remote.configured(),
+        };
+        if api {
+            return through_api(&config, request);
+        }
+        let chosen = service.choose(request.model.as_deref(), request.language.as_deref())?;
+        let vocabulary = Vocabulary::new(&config);
+        let raw: Vec<String> = (service.send(&chosen, request.samples)?)
+            .into_iter()
+            .map(|(_, caption)| caption.text)
+            .collect();
         Ok(Transcription {
-            text,
-            model: model.id.clone(),
+            text: vocabulary.apply(&raw.join(" ")).trim().to_owned(),
+            model: chosen.id,
         })
     }
 }
@@ -390,7 +455,12 @@ fn work(shared: &Shared, queue: &mpsc::Receiver<Job>, load: &Loader, idle: Durat
     }
 }
 
-fn recognize(shared: &Shared, load: &Loader, held: &mut Held, job: &Job) -> Result<String, Error> {
+fn recognize(
+    shared: &Shared,
+    load: &Loader,
+    held: &mut Held,
+    job: &Job,
+) -> Result<Vec<Timed>, Error> {
     stand_aside(shared);
     if held.as_ref().is_none_or(|(spec, _)| *spec != job.spec) {
         unload(held);
@@ -404,46 +474,46 @@ fn recognize(shared: &Shared, load: &Loader, held: &mut Held, job: &Job) -> Resu
         *held = Some((job.spec.clone(), session));
     }
     let (_, session) = held.as_mut().expect("loaded above");
-    match run(shared, session.as_mut(), &job.samples) {
-        Ok(raw) => Ok(job.vocabulary.apply(&raw).trim().to_owned()),
-        Err(error) => {
-            log::error!("{error}");
-            // Loaded afresh for the next request.
-            unload(held);
-            Err(Error::Recognition)
-        }
-    }
+    run(shared, session.as_mut(), &job.samples).map_err(|error| {
+        log::error!("{error}");
+        // Loaded afresh for the next request.
+        unload(held);
+        Error::Recognition
+    })
 }
 
-fn finals(text: &mut Vec<String>, events: Vec<Event>) {
-    text.extend(events.into_iter().filter_map(|event| match event {
-        Event::Final(t) if !t.text.is_empty() => Some(t.text),
+fn finals(captions: &mut Vec<Timed>, offset: u64, events: Vec<Event>) {
+    captions.extend(events.into_iter().filter_map(|event| match event {
+        Event::Final(t) if !t.text.is_empty() => Some((offset, t)),
         _ => None,
     }));
 }
 
-/// The raw text of a recording of any length: nothing of it is left out.
+/// The captions of a recording of any length: nothing of it is left out.
 fn run(
     shared: &Shared,
     session: &mut dyn StreamingSession,
     samples: &[f32],
-) -> speech_core::Result<String> {
-    let mut text = Vec::new();
+) -> speech_core::Result<Vec<Timed>> {
+    let mut captions = Vec::new();
     session.reset();
     if session.live() {
         for packet in samples.chunks(PACKET) {
             stand_aside(shared);
-            finals(&mut text, session.push(packet)?);
+            finals(&mut captions, 0, session.push(packet)?);
         }
         stand_aside(shared);
-        finals(&mut text, session.finish()?);
+        finals(&mut captions, 0, session.finish()?);
     } else {
+        let mut before = 0;
         for piece in pieces(samples, PIECE) {
             stand_aside(shared);
             session.reset();
-            finals(&mut text, session.push(piece)?);
-            finals(&mut text, session.finish()?);
+            let offset = before as u64 * 1000 / u64::from(speech_core::SAMPLE_RATE);
+            before += piece.len();
+            finals(&mut captions, offset, session.push(piece)?);
+            finals(&mut captions, offset, session.finish()?);
         }
     }
-    Ok(text.join(" "))
+    Ok(captions)
 }
