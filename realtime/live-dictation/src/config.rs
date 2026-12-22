@@ -95,6 +95,17 @@ fn runtime_dir() -> PathBuf {
     home().join(".local/share/kwispr-live")
 }
 
+/// The ONNX Runtime installed with `program`, in `lib/` beside its `bin/` (a package or
+/// `setup-dev.sh`); else the per-user one, for a program run from a build directory.
+fn ort_library(program: &Path) -> PathBuf {
+    program
+        .parent()
+        .and_then(Path::parent)
+        .map(|prefix| prefix.join("lib/libonnxruntime.so"))
+        .filter(|library| library.is_file())
+        .unwrap_or_else(|| runtime_dir().join("lib/libonnxruntime.so"))
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -105,7 +116,7 @@ impl Default for Config {
             model_directory: runtime_dir().join("model"),
             threads: 4,
             device: DeviceKind::Cpu,
-            ort_library: runtime_dir().join("lib/libonnxruntime.so"),
+            ort_library: ort_library(&std::env::current_exe().unwrap_or_default()),
             audio_device: String::new(),
             hotkey: "F9".into(),
             mode: Mode::Hold,
@@ -337,6 +348,19 @@ pub fn reset(path: &Path) -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_runtime_beside_the_program_comes_first() {
+        let prefix = std::env::temp_dir().join(format!("kwispr-prefix-{}", std::process::id()));
+        let program = prefix.join("bin/kwispr-live");
+        let library = prefix.join("lib/libonnxruntime.so");
+        let user = super::runtime_dir().join("lib/libonnxruntime.so");
+        assert_eq!(super::ort_library(&program), user);
+        std::fs::create_dir_all(prefix.join("lib")).unwrap();
+        std::fs::write(&library, b"").unwrap();
+        assert_eq!(super::ort_library(&program), library);
+        std::fs::remove_dir_all(prefix).unwrap();
+    }
+
     use super::*;
 
     fn temporary(name: &str) -> PathBuf {
