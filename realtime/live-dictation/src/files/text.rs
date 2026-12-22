@@ -23,9 +23,11 @@ pub struct Phrase {
     pub speaker: Option<u32>,
 }
 
-/// A pause that ends a phrase, and one that ends a paragraph.
+/// A pause that ends a phrase, and one that ends a paragraph after a whole sentence.
 const PHRASE_PAUSE: u64 = 800;
 const PARAGRAPH_PAUSE: u64 = 2_000;
+/// So long a silence ends one even in the middle of a sentence.
+const LONG_PAUSE: u64 = 5_000;
 /// Two lines of subtitles, and how long they may stay.
 const PHRASE_CHARS: usize = 84;
 const PHRASE_MS: u64 = 7_000;
@@ -86,8 +88,10 @@ pub fn paragraphs(phrases: &[Phrase], vocabulary: &Vocabulary) -> Vec<Paragraph>
     for (phrase, text) in cleaned(phrases, vocabulary) {
         let next = paragraphs.last().is_none_or(|p| {
             let length = p.text.chars().count();
+            let pause = phrase.start_ms.saturating_sub(end);
             p.speaker != phrase.speaker
-                || phrase.start_ms.saturating_sub(end) >= PARAGRAPH_PAUSE
+                || pause >= LONG_PAUSE
+                || pause >= PARAGRAPH_PAUSE && ends_sentence(&p.text)
                 || length >= PARAGRAPH_CHARS && ends_sentence(&p.text)
                 || length >= PARAGRAPH_CHARS * 2
         });

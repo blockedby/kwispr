@@ -935,7 +935,6 @@ impl Settings {
         rows.push(self.stage(warned, inner, colors, window, cx));
         rows.push(self.groups(column, colors, cx));
         rows.push(self.model_surface(colors, cx));
-        rows.push(self.files_surface(colors, cx));
 
         // A soft light behind the key: the shadow of a small disc.
         let glow = div()

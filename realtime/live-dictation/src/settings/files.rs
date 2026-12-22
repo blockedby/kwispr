@@ -58,6 +58,27 @@ fn block(colors: Palette) -> gpui::Div {
         .gap(px(8.))
 }
 
+fn card_head(item: &Item, colors: Palette) -> gpui::Div {
+    let track = (item.tracks.len() > 1 && item.state != FileState::Choosing)
+        .then(|| format!("дорожка {}", item.track + 1));
+    let length = item.duration_ms.map(text::clock).unwrap_or_default();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(item.name.clone()),
+        )
+        .children(track.map(|t| muted(colors, t)))
+        .child(muted(colors, length))
+}
+
 fn about(seconds: u64) -> String {
     match seconds {
         0..60 => format!("ещё {} с", seconds.max(1)),
@@ -215,53 +236,28 @@ impl Settings {
         reading
     }
 
-    /// The row of the main page that leads here.
-    pub(super) fn files_surface(&mut self, colors: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let summary = summary(&self.state.files);
-        let busy = summary.is_some();
-        let line = summary.unwrap_or_else(|| "Аудио и видео — в текст и субтитры".into());
-        let open = self.button(
+    /// The control of the main page that leads here; it tells how far the queue is.
+    pub(super) fn files_button(
+        &mut self,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let running = (self.state.files.iter()).find(|i| i.state == FileState::Running);
+        let waiting = (self.state.files.iter()).any(Item::active);
+        let label = match running.and_then(Item::percent) {
+            Some(percent) => format!("Идёт: {percent} %  ›"),
+            None if waiting => "В очереди  ›".into(),
+            None => "Расшифровать…  ›".into(),
+        };
+        self.button(
             "files-open".into(),
-            "Расшифровать файл…",
+            label,
             Look::Plain,
             colors,
             cx,
             |this, window, cx| this.show_page(Some(Sub::Files), window, cx),
-        );
-        div()
-            .px(px(SIDE))
-            .pb(px(SIDE))
-            .mt(px(GAP - SIDE))
-            .child(
-                div()
-                    .rounded(px(14.))
-                    .bg(colors.surface)
-                    .px(px(CARD_PADDING))
-                    .py(px(10.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors.muted)
-                                    .child("ФАЙЛЫ"),
-                            )
-                            .child(
-                                muted(colors, line)
-                                    .when(busy, |d| d.text_color(colors.accent_text)),
-                            ),
-                    )
-                    .child(open),
-            )
-            .into_any_element()
+        )
+        .h(px(36.))
     }
 
     pub(super) fn files_page(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -360,30 +356,46 @@ impl Settings {
         );
         let empty = self.state.files.is_empty();
         let model = self.model_choice(colors, cx);
+        let title = div()
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("Перетащите сюда аудио или видео");
+        let hint = muted(
+            colors,
+            "Голосовые сообщения, записи звонков, ролики. Из видео берётся только звук.",
+        );
         let drop = div()
             .mx(px(SIDE))
             .mb(px(8.))
             .px(px(CARD_PADDING))
-            .py(px(if empty { 44. } else { 14. }))
             .rounded(px(14.))
             .border_1()
             .border_dashed()
             .border_color(faded(colors.muted, 0.45))
             .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Перетащите сюда аудио или видео"),
-            )
-            .child(muted(
-                colors,
-                "Голосовые сообщения, записи звонков, ролики. Из видео берётся только звук.",
-            ))
-            .child(add);
+            .items_center();
+        // Large while it is all there is; a row once there are files.
+        let drop = if empty {
+            drop.py(px(56.))
+                .flex_col()
+                .gap(px(10.))
+                .child(title)
+                .child(hint)
+                .child(add)
+        } else {
+            drop.py(px(12.))
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(title)
+                        .child(hint),
+                )
+                .child(add)
+        };
         let said = self.files.said.clone().map(|(text, bad)| {
             muted(colors, text)
                 .mx(px(SIDE + CARD_PADDING))
@@ -422,25 +434,7 @@ impl Settings {
     fn file_card(&mut self, item: &Item, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let id = item.id;
         let (line, bad) = status(item);
-        let length = item.duration_ms.map(text::clock).unwrap_or_default();
-        let track = (item.tracks.len() > 1 && item.state != FileState::Choosing)
-            .then(|| format!("дорожка {}", item.track + 1));
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(item.name.clone()),
-            )
-            .children(track.map(|t| muted(colors, t)))
-            .child(muted(colors, length));
-        let mut card = block(colors).child(head);
+        let mut card = block(colors).child(card_head(item, colors));
         let share = item
             .duration_ms
             .map(|whole| (item.done_ms as f32 / whole.max(1) as f32).min(1.));
@@ -460,8 +454,8 @@ impl Settings {
                 ),
             );
         }
+        let mut choices = div().flex().flex_wrap().gap(px(6.));
         if item.state == FileState::Choosing {
-            let mut choices = div().flex().flex_wrap().gap(px(6.));
             for (index, title) in item.tracks.iter().enumerate() {
                 let label = if title.is_empty() {
                     format!("Дорожка {}", index + 1)
@@ -477,9 +471,6 @@ impl Settings {
                     move |this, _, _| this.file(FileAction::Track(id, index)),
                 ));
             }
-            card = card
-                .child(muted(colors, line.clone()).text_color(colors.text))
-                .child(choices);
         }
         let mut buttons = div().flex().flex_shrink_0().gap(px(4.));
         if !item.phrases.is_empty() {
@@ -535,14 +526,27 @@ impl Settings {
                 })
             },
         ));
-        let status = (item.state != FileState::Choosing)
-            .then(|| muted(colors, line).when(bad, |d| d.text_color(colors.accent_text)));
+        if item.state == FileState::Choosing {
+            // Cancel stands at the end of the choices' own heading.
+            return block(colors)
+                .child(card_head(item, colors))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(muted(colors, line.clone()).text_color(colors.text).flex_1())
+                        .child(buttons),
+                )
+                .child(choices);
+        }
+        let status = muted(colors, line).when(bad, |d| d.text_color(colors.accent_text));
         card.child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(div().flex_1().min_w_0().children(status))
+                .child(div().flex_1().min_w_0().child(status))
                 .child(buttons),
         )
     }
