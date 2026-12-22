@@ -54,6 +54,8 @@ pub struct View {
     pub models: Vec<(String, String)>,
     /// The one in use or on its way.
     pub model: Option<String>,
+    /// A recording without text can be sent again.
+    pub retry: bool,
 }
 
 pub struct Tray {
@@ -137,6 +139,14 @@ impl ksni::Tray for Tray {
                 icon_name: "dialog-cancel".into(),
                 visible: self.view.activity != Activity::Idle,
                 activate: Box::new(|this: &mut Self| this.send(Event::Input(Input::Cancel))),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Повторить последнюю запись".into(),
+                icon_name: "view-refresh".into(),
+                visible: self.view.retry && self.view.activity == Activity::Idle,
+                activate: Box::new(|this: &mut Self| this.send(Event::Retry)),
                 ..Default::default()
             }
             .into(),

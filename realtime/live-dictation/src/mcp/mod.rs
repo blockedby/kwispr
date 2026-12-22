@@ -32,7 +32,9 @@ const CALLS: usize = crate::service::PLACES;
 
 const INSTRUCTIONS: &str = "Speech-to-text on this computer (Kwispr Live). Use transcribe_audio \
     when you need the words spoken in a local audio or video file. The audio is recognized \
-    locally and never leaves this computer. It cannot record from a microphone.";
+    on this computer, unless the user has chosen recognition through an API in Kwispr Live \
+    (or you pass the model `api`): then it is uploaded to that API. It cannot record from a \
+    microphone.";
 
 /// Where messages go; one whole line at a time.
 struct Output(Mutex<Box<dyn Write + Send>>);

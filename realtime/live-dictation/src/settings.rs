@@ -3,6 +3,7 @@
 //! every choice back as an event; it keeps no settings of its own.
 
 mod access;
+mod api;
 mod controls;
 mod dictionary;
 mod field;
@@ -127,6 +128,11 @@ pub struct State {
     pub lan_addresses: Vec<std::net::Ipv4Addr>,
     /// Why the live model is not on the chosen card.
     pub note: Option<String>,
+    /// Kwispr has API settings to take over; whether its server is on this computer.
+    pub kwispr: Option<bool>,
+    pub imports: u64,
+    /// «Проверить»: under way, or its outcome.
+    pub check: Option<Option<Result<(), String>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +148,7 @@ enum Sub {
     Models,
     Words,
     Access,
+    Api,
 }
 
 struct Tween {
@@ -167,6 +174,7 @@ pub struct Settings {
     probe: Entity<Field>,
     editor: Option<Editor>,
     access_scroll: ScrollHandle,
+    api: api::Fields,
     /// The port of the local URL, as it is being typed.
     port: Entity<Field>,
     port_problem: Option<&'static str>,
@@ -275,6 +283,7 @@ impl Settings {
             probe,
             editor: None,
             access_scroll: ScrollHandle::new(),
+            api: api::Fields::new(&mut subscriptions, cx),
             port,
             port_problem: None,
             clients: Default::default(),
@@ -342,7 +351,12 @@ impl Settings {
         if !self.vocabulary.built_from(&state.config) {
             self.vocabulary = Vocabulary::new(&state.config);
         }
+        let imported = state.imports != self.state.imports
+            || state.config.remote.kind != self.state.config.remote.kind;
         self.state = state;
+        if imported {
+            self.fill_api(cx);
+        }
         cx.notify();
     }
 
@@ -452,6 +466,9 @@ impl Settings {
             return;
         }
         let Some((id, _)) = focused else { return };
+        if self.page && self.sub == Sub::Api {
+            return;
+        }
         if self.page {
             if let Some((_, child)) = self
                 .row_at
@@ -487,12 +504,16 @@ impl Settings {
         if page == Some(Sub::Access) {
             self.reset_access(cx);
         }
+        if page == Some(Sub::Api) {
+            self.fill_api(cx);
+        }
         // The control exists from the next frame on; its handle now.
         let id: SharedString = match (page, left) {
             (Some(_), _) => "back",
             (None, Sub::Models) => "change-model",
             (None, Sub::Words) => "words-open",
             (None, Sub::Access) => "access-open",
+            (None, Sub::Api) => "change-model",
         }
         .into();
         let handle = self.handle(&id, cx);
@@ -625,7 +646,8 @@ impl Settings {
                 } else if self.clients.confirm.is_some() {
                     self.keep_client(window, cx);
                 } else if self.page {
-                    self.show_page(None, window, cx);
+                    let to = (self.sub == Sub::Api).then_some(Sub::Models);
+                    self.show_page(to, window, cx);
                 } else if !self.close_menu(window, cx) {
                     window.remove_window();
                 }
@@ -852,6 +874,7 @@ impl Render for Settings {
             Sub::Models => self.models_page(colors, cx),
             Sub::Words => self.words_page(colors, cx),
             Sub::Access => self.access_page(colors, cx),
+            Sub::Api => self.api_page(colors, cx),
         });
         let at = |offset: f32| {
             div()

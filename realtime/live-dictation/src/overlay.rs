@@ -48,6 +48,8 @@ pub struct View {
     pub confirmed: usize,
     /// The model recognizes after the release: only a small panel, no place for text.
     pub compact: bool,
+    /// The recording goes to an API: a small sign says so.
+    pub api: bool,
 }
 
 impl View {
@@ -73,6 +75,7 @@ impl View {
             text,
             confirmed,
             compact: false,
+            api: false,
         }
     }
 
@@ -143,6 +146,21 @@ pub fn compact(levels: Levels, bars: Rgba, label: &'static str) -> Div {
         .child(div().pr(px(4.)).child(label))
 }
 
+fn api_sign() -> Div {
+    let colors = theme::palette(true);
+    div()
+        .flex_shrink_0()
+        .px(px(7.))
+        .h(px(20.))
+        .rounded(px(10.))
+        .flex()
+        .items_center()
+        .bg(colors.raised)
+        .text_color(colors.muted)
+        .text_size(px(11.))
+        .child("API")
+}
+
 struct Overlay {
     view: Rc<RefCell<View>>,
     levels: Levels,
@@ -197,9 +215,10 @@ impl Render for Overlay {
                 .flex_col()
                 .justify_end()
                 .items_end()
-                .child(compact(levels, bars, label));
+                .child(compact(levels, bars, label).children(view.api.then(api_sign)));
         }
         let refining = view.status == Status::Refining;
+        let api = view.api && !matches!(view.status, Status::Error(_));
         let (bars, levels, text, color, dim_from) = match view.status {
             Status::Error(message) => (colors.coral, [0.; 5], message, colors.accent_text, None),
             status => {
@@ -260,7 +279,8 @@ impl Render for Overlay {
                                 .text_color(colors.muted)
                                 .child("уточняю…")
                         })),
-                ),
+                )
+                .children(api.then(api_sign)),
         )
     }
 }

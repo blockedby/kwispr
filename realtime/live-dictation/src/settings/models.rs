@@ -187,7 +187,8 @@ impl Settings {
     fn actions(&mut self, row: &Row, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let area = div().flex().items_center().justify_end().gap(px(6.));
         let id = row.id.as_str();
-        let active = self.state.model.as_deref() == Some(id);
+        let api = self.state.config.remote.enabled;
+        let active = !api && self.state.model.as_deref() == Some(id);
         let loading = self.state.loading.as_deref() == Some(id);
         let status = |text: &'static str| {
             div()
@@ -342,7 +343,8 @@ impl Settings {
     }
 
     fn row(&mut self, row: &Row, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let current = self.current().is_some_and(|c| c.id == row.id);
+        let current =
+            !self.state.config.remote.enabled && self.current().is_some_and(|c| c.id == row.id);
         let (mut line, mut bad) = meta(row);
         if self.deleting.as_deref() == Some(&row.id) {
             (line, bad) = if row.kde {
@@ -467,7 +469,8 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         self.pressable("back", colors, cx, |this, window, cx| {
-            this.show_page(None, window, cx)
+            let to = (this.sub == Sub::Api).then_some(Sub::Models);
+            this.show_page(to, window, cx)
         })
         .size(px(36.))
         .flex_shrink_0()
@@ -506,8 +509,14 @@ impl Settings {
                     .into_any_element(),
             );
         }
+        let current = current.filter(|_| !self.state.config.remote.enabled);
         for row in rows.iter().filter(|r| Some(&r.id) == current.as_ref()) {
             push(self, &mut list, row, cx);
+        }
+        // In use, it leads the list like a model in use.
+        let api = self.state.config.remote.enabled;
+        if api {
+            list.insert(0, self.api_row(colors, cx).into_any_element());
         }
         for (live, title) in [(true, "ТЕКСТ СРАЗУ"), (false, "ТЕКСТ ПОСЛЕ ОТПУСКАНИЯ")]
         {
@@ -522,6 +531,9 @@ impl Settings {
             for row in section {
                 push(self, &mut list, row, cx);
             }
+        }
+        if !api {
+            list.push(self.api_row(colors, cx).into_any_element());
         }
         // What is installed or being fetched is never folded away.
         let more: Vec<_> = rows
@@ -698,6 +710,14 @@ impl Settings {
             .map_or("Модель не выбрана".to_string(), |r| {
                 r.name.clone()
             });
+        let remote = &self.state.config.remote;
+        let api = remote.enabled.then(|| {
+            crate::remote::target(&remote.url).map_or_else(|_| remote.url.clone(), |t| t.host)
+        });
+        let name = match api {
+            Some(_) => "Через API".to_string(),
+            None => name,
+        };
         let mut bad = false;
         let trait_line = if let Some(loading) = loading {
             format!("Загружается {}…", loading.name)
@@ -708,12 +728,14 @@ impl Settings {
             fetching
         } else if self.state.pending {
             "Изменения начнут действовать после диктовки".into()
+        } else if let Some(host) = &api {
+            format!("Записи отправляются на {host}")
         } else if let Some(shown) = shown {
             trait_of(shown.live).into()
         } else {
             "Скачайте модель, чтобы диктовать".into()
         };
-        let label = if shown.or(loading).is_some() {
+        let label = if shown.or(loading).is_some() || api.is_some() {
             "Сменить"
         } else {
             "Выбрать модель"

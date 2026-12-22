@@ -181,6 +181,16 @@ impl Machine {
         effects
     }
 
+    /// A recording that is already there waits for its text again, as after a release.
+    pub fn retry(&mut self) -> Option<u64> {
+        if !self.is_idle() {
+            return None;
+        }
+        self.id += 1;
+        self.phase = Phase::Finalizing;
+        Some(self.id)
+    }
+
     fn stop(&mut self) -> Vec<Effect> {
         if !matches!(self.phase, Phase::Recording { .. }) {
             return Vec::new();
