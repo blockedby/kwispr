@@ -1,0 +1,494 @@
+{
+ "models": [
+  {
+   "id": "gigaam-v4",
+   "name": "GigaAM-v4",
+   "group": "main",
+   "live": true,
+   "kind": "gigaam",
+   "description": "Рекомендуется. Русская речь, 11,3 % ошибок на Golos. Работает на процессоре.",
+   "languages": "только русский",
+   "urls": [
+    "https://github.com/peacedata-org/paraslov/releases/download/v0.1.6/paraslov-v0.1.6.apk"
+   ],
+   "parts": [
+    {
+     "name": "gigaam-mobile.bin",
+     "offset": 144192081,
+     "stored": 7416,
+     "size": 57567,
+     "sha256": "9275213b5135aee3a15c667f0744513285f7771ada16b9c79f3ee45e8f3552fd",
+     "deflate": true
+    },
+    {
+     "name": "rnnt_dynamic_e2e_decoder.onnx",
+     "offset": 144199568,
+     "stored": 4599971,
+     "size": 4599971,
+     "sha256": "d37b53d9a9f79b5ef1f05c8e42819e910ff4aea95a954e21a8c07dc295bce0d3",
+     "deflate": false
+    },
+    {
+     "name": "rnnt_dynamic_e2e_joint.onnx",
+     "offset": 148799631,
+     "stored": 2712939,
+     "size": 2712939,
+     "sha256": "e9b0f5c91177cc880df1123a7138934b8bae28c9941b044dcaa46d55ff8a6393",
+     "deflate": false
+    },
+    {
+     "name": "rnnt_dynamic_stream_frontend.onnx",
+     "offset": 151512659,
+     "stored": 3228803,
+     "size": 3228803,
+     "sha256": "67903ea5bc505758cd96fca9e810170fa476d8e3d7de8c3bb61364998accf3bf",
+     "deflate": false
+    },
+    {
+     "name": "rnnt_dynamic_stream_step.onnx",
+     "offset": 154741555,
+     "stored": 240140760,
+     "size": 240140760,
+     "sha256": "edbf6dea84cdf5fc769026db8ea2ed9cdb095c30b06d9543576d8e7b28596d30",
+     "deflate": false
+    }
+   ]
+  },
+  {
+   "id": "nemotron-3.5-asr-streaming-0.6b",
+   "name": "Nemotron 3.5 Streaming",
+   "group": "main",
+   "live": true,
+   "kind": "gguf",
+   "description": "По-русски почти как GigaAM-v4: 11,5 % ошибок на Golos против 11,3. Много языков.",
+   "languages": "28 языков",
+   "language": "ru-RU",
+   "memory_mib": 1231,
+   "revision": "6d44e540bc31b0de1dbe174a3cea87f53a7f22fb",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf/6d44e540bc31b0de1dbe174a3cea87f53a7f22fb/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf/resolve/6d44e540bc31b0de1dbe174a3cea87f53a7f22fb/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+     "size": 751094240,
+     "sha256": "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c"
+    }
+   ]
+  },
+  {
+   "id": "Voxtral-Mini-4B-Realtime-2602",
+   "name": "Voxtral Realtime",
+   "group": "main",
+   "live": true,
+   "kind": "gguf",
+   "description": "Короткие русские фразы распознаёт слабо: 36,9 % ошибок на Golos. Нужно около 6 ГБ видеопамяти.",
+   "languages": "13 языков",
+   "language": "ru",
+   "memory_mib": 6000,
+   "revision": "b3e1c979e3775cbd0a49a65878a0ec7f06789ed7",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf/b3e1c979e3775cbd0a49a65878a0ec7f06789ed7/Voxtral-Mini-4B-Realtime-2602-Q5_K_M.gguf",
+    "https://huggingface.co/handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf/resolve/b3e1c979e3775cbd0a49a65878a0ec7f06789ed7/Voxtral-Mini-4B-Realtime-2602-Q5_K_M.gguf"
+   ],
+   "parts": [
+    {
+     "name": "Voxtral-Mini-4B-Realtime-2602-Q5_K_M.gguf",
+     "size": 3281439008,
+     "sha256": "e20a7582c5cf8159454c909b7f57b184b287cb3d7c3ec85744727a2cec51b08f"
+    }
+   ]
+  },
+  {
+   "id": "gigaam-v4-e2e-rnnt",
+   "name": "GigaAM-v4 полная",
+   "group": "main",
+   "live": false,
+   "kind": "gguf",
+   "description": "Распознаёт всю запись после отпускания клавиши. На Golos 8,3 % ошибок против 11,3 у GigaAM-v4 с живым текстом.",
+   "languages": "русский и английский",
+   "language": "ru",
+   "memory_mib": 1200,
+   "revision": "442d9ac7b0e71f6db48ad8021600a51bf48509c8",
+   "urls": [
+    "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+     "size": 255076352,
+     "sha256": "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29"
+    }
+   ]
+  },
+  {
+   "id": "whisper-large-v3-turbo",
+   "name": "Whisper large-v3-turbo",
+   "group": "main",
+   "live": false,
+   "kind": "gguf",
+   "description": "Пунктуация и много языков. На Golos 14,9 % ошибок.",
+   "languages": "100 языков",
+   "language": "ru",
+   "memory_mib": 1398,
+   "revision": "5eaf945c7978e564bae5b28a5b1639dd93c2bfb1",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/whisper-large-v3-turbo-gguf/5eaf945c7978e564bae5b28a5b1639dd93c2bfb1/whisper-large-v3-turbo-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/resolve/5eaf945c7978e564bae5b28a5b1639dd93c2bfb1/whisper-large-v3-turbo-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "whisper-large-v3-turbo-Q8_0.gguf",
+     "size": 886381760,
+     "sha256": "b2e30cc286bc9f3aba4db9099fc7403543497c05ce7100d0d83091ddfd25a183"
+    }
+   ]
+  },
+  {
+   "id": "Qwen3-ASR-1.7B",
+   "name": "Qwen3-ASR 1.7B",
+   "group": "main",
+   "live": false,
+   "kind": "gguf",
+   "description": "Крупная многоязычная модель на 30 языков.",
+   "languages": "30 языков",
+   "language": "ru",
+   "memory_mib": 2181,
+   "revision": "92282af1610a2db19d66f2bef1e260f5deca782d",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/Qwen3-ASR-1.7B-gguf/92282af1610a2db19d66f2bef1e260f5deca782d/Qwen3-ASR-1.7B-Q5_K_M.gguf",
+    "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/92282af1610a2db19d66f2bef1e260f5deca782d/Qwen3-ASR-1.7B-Q5_K_M.gguf"
+   ],
+   "parts": [
+    {
+     "name": "Qwen3-ASR-1.7B-Q5_K_M.gguf",
+     "size": 1517290464,
+     "sha256": "034c557fe92ff8fcd9a9c041cbdaad347be0a86a58d3a348f63cf3f0180879d0"
+    }
+   ]
+  },
+  {
+   "id": "parakeet-tdt-0.6b-v3",
+   "name": "Parakeet TDT v3",
+   "group": "main",
+   "live": false,
+   "kind": "gguf",
+   "description": "Быстрая модель для европейских языков, с пунктуацией.",
+   "languages": "25 языков",
+   "language": "ru",
+   "memory_mib": 1216,
+   "revision": "85ac09ea12fc4b1112fa76810059364bc6adc9de",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/parakeet-tdt-0.6b-v3-gguf/85ac09ea12fc4b1112fa76810059364bc6adc9de/parakeet-tdt-0.6b-v3-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/85ac09ea12fc4b1112fa76810059364bc6adc9de/parakeet-tdt-0.6b-v3-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "parakeet-tdt-0.6b-v3-Q8_0.gguf",
+     "size": 739508576,
+     "sha256": "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7"
+    }
+   ]
+  },
+  {
+   "id": "gigaam-v3-e2e-ctc",
+   "name": "GigaAM-v3 e2e",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Русская модель, сразу расставляет пунктуацию и заглавные.",
+   "languages": "только русский",
+   "language": "ru",
+   "memory_mib": 637,
+   "revision": "075dff81f843cf23d22b4ce943ffdc4dd8650cd7",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/gigaam-v3-e2e-ctc-gguf/075dff81f843cf23d22b4ce943ffdc4dd8650cd7/gigaam-v3-e2e-ctc-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/gigaam-v3-e2e-ctc-gguf/resolve/075dff81f843cf23d22b4ce943ffdc4dd8650cd7/gigaam-v3-e2e-ctc-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "gigaam-v3-e2e-ctc-Q8_0.gguf",
+     "size": 272151136,
+     "sha256": "9ccce4750dc813a493d96ca15ee251712bedec15ac9a02fa3d2bd732f08ae5eb"
+    }
+   ]
+  },
+  {
+   "id": "whisper-large-v3",
+   "name": "Whisper large-v3",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Полная Whisper large: тяжелее и медленнее turbo.",
+   "languages": "100 языков",
+   "language": "ru",
+   "memory_mib": 1739,
+   "revision": "e3e29bee6389c7da4a141406f07bb80ddac5337c",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/whisper-large-v3-gguf/e3e29bee6389c7da4a141406f07bb80ddac5337c/whisper-large-v3-Q5_K_M.gguf",
+    "https://huggingface.co/handy-computer/whisper-large-v3-gguf/resolve/e3e29bee6389c7da4a141406f07bb80ddac5337c/whisper-large-v3-Q5_K_M.gguf"
+   ],
+   "parts": [
+    {
+     "name": "whisper-large-v3-Q5_K_M.gguf",
+     "size": 1161143008,
+     "sha256": "6053d0fd69a0fd48b8fea5ea7a52b9e0cde389343566fa30e453a1b2b258dc38"
+    }
+   ]
+  },
+  {
+   "id": "whisper-large-v2",
+   "name": "Whisper large-v2",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Предыдущее поколение Whisper large.",
+   "languages": "99 языков",
+   "language": "ru",
+   "memory_mib": 1738,
+   "revision": "b64d145562182428ef04ca992b182aec8c61e578",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/whisper-large-v2-gguf/b64d145562182428ef04ca992b182aec8c61e578/whisper-large-v2-Q5_K_M.gguf",
+    "https://huggingface.co/handy-computer/whisper-large-v2-gguf/resolve/b64d145562182428ef04ca992b182aec8c61e578/whisper-large-v2-Q5_K_M.gguf"
+   ],
+   "parts": [
+    {
+     "name": "whisper-large-v2-Q5_K_M.gguf",
+     "size": 1160366080,
+     "sha256": "94fab1289a98d26bf375174a8daa00f44c7b16a9944726dde05361e5a8bd07ff"
+    }
+   ]
+  },
+  {
+   "id": "whisper-large",
+   "name": "Whisper large",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Первая версия Whisper large.",
+   "languages": "99 языков",
+   "language": "ru",
+   "memory_mib": 1738,
+   "revision": "1b99acc257d1a605153c9e4d818a065569a3fdcd",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/whisper-large-gguf/1b99acc257d1a605153c9e4d818a065569a3fdcd/whisper-large-Q5_K_M.gguf",
+    "https://huggingface.co/handy-computer/whisper-large-gguf/resolve/1b99acc257d1a605153c9e4d818a065569a3fdcd/whisper-large-Q5_K_M.gguf"
+   ],
+   "parts": [
+    {
+     "name": "whisper-large-Q5_K_M.gguf",
+     "size": 1160366048,
+     "sha256": "b1dfb9fa0e9b0574d8c822f51662b8e59915831e1a3ca0d191f18ff8ba742639"
+    }
+   ]
+  },
+  {
+   "id": "whisper-medium",
+   "name": "Whisper medium",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Средний Whisper: много языков, не из быстрых.",
+   "languages": "99 языков",
+   "language": "ru",
+   "memory_mib": 1330,
+   "revision": "ec78f06fded51aa82cde751678b78f76f78c8b7f",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/whisper-medium-gguf/ec78f06fded51aa82cde751678b78f76f78c8b7f/whisper-medium-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/whisper-medium-gguf/resolve/ec78f06fded51aa82cde751678b78f76f78c8b7f/whisper-medium-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "whisper-medium-Q8_0.gguf",
+     "size": 831538144,
+     "sha256": "09e6a65e7de377aa5b10bae24608bc6f8ca2ed04b3993ef10d4a02bcd9a82adf"
+    }
+   ]
+  },
+  {
+   "id": "whisper-small",
+   "name": "Whisper small",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Небольшой Whisper: заметно больше ошибок, чем у крупных.",
+   "languages": "99 языков",
+   "language": "ru",
+   "memory_mib": 634,
+   "revision": "c0214bd34be9296695486f838e0142f900803159",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/whisper-small-gguf/c0214bd34be9296695486f838e0142f900803159/whisper-small-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/whisper-small-gguf/resolve/c0214bd34be9296695486f838e0142f900803159/whisper-small-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "whisper-small-Q8_0.gguf",
+     "size": 269751136,
+     "sha256": "9b9c8811bbcc82a7766f0fb0925614bdacb0923b2cc630daeac17108b655b860"
+    }
+   ]
+  },
+  {
+   "id": "whisper-base",
+   "name": "Whisper base",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Очень маленький Whisper: ошибается часто.",
+   "languages": "99 языков",
+   "language": "ru",
+   "memory_mib": 405,
+   "revision": "e0f69524f648720eca44c024d1d0dbb7027d1fa0",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/whisper-base-gguf/e0f69524f648720eca44c024d1d0dbb7027d1fa0/whisper-base-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/whisper-base-gguf/resolve/e0f69524f648720eca44c024d1d0dbb7027d1fa0/whisper-base-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "whisper-base-Q8_0.gguf",
+     "size": 84962880,
+     "sha256": "81c069428bc8a24551a8169cf31cf09bcfd9d4cf50389ae281323c9aa9648c81"
+    }
+   ]
+  },
+  {
+   "id": "whisper-tiny",
+   "name": "Whisper tiny",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Самый маленький Whisper: годится только для пробы.",
+   "languages": "99 языков",
+   "language": "ru",
+   "memory_mib": 357,
+   "revision": "6687f30c99641ee265df421e582354adbc8848fc",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/whisper-tiny-gguf/6687f30c99641ee265df421e582354adbc8848fc/whisper-tiny-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/whisper-tiny-gguf/resolve/6687f30c99641ee265df421e582354adbc8848fc/whisper-tiny-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "whisper-tiny-Q8_0.gguf",
+     "size": 45981088,
+     "sha256": "325b9c7997cd1eff81ef709d55766565e71be696130cc3a3d444713798706834"
+    }
+   ]
+  },
+  {
+   "id": "Qwen3-ASR-0.6B",
+   "name": "Qwen3-ASR 0.6B",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Младшая версия Qwen3-ASR.",
+   "languages": "30 языков",
+   "language": "ru",
+   "memory_mib": 1354,
+   "revision": "e4e16599b900eb0cb36e524514756bb92eb092b7",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/Qwen3-ASR-0.6B-gguf/e4e16599b900eb0cb36e524514756bb92eb092b7/Qwen3-ASR-0.6B-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/e4e16599b900eb0cb36e524514756bb92eb092b7/Qwen3-ASR-0.6B-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "Qwen3-ASR-0.6B-Q8_0.gguf",
+     "size": 850423456,
+     "sha256": "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8"
+    }
+   ]
+  },
+  {
+   "id": "canary-1b-v2",
+   "name": "Canary 1B v2",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Модель NVIDIA для европейских языков.",
+   "languages": "25 языков",
+   "language": "ru",
+   "memory_mib": 1337,
+   "revision": "58d13c2c0102229aad45f7e19a77ddc42b41dd9a",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/canary-1b-v2-gguf/58d13c2c0102229aad45f7e19a77ddc42b41dd9a/canary-1b-v2-Q5_K_M.gguf",
+    "https://huggingface.co/handy-computer/canary-1b-v2-gguf/resolve/58d13c2c0102229aad45f7e19a77ddc42b41dd9a/canary-1b-v2-Q5_K_M.gguf"
+   ],
+   "parts": [
+    {
+     "name": "canary-1b-v2-Q5_K_M.gguf",
+     "size": 836664032,
+     "sha256": "9c3a893c93795438baf9b4b1c853c39b60316c3a0d259a3ba6e284712f5ddb71"
+    }
+   ]
+  },
+  {
+   "id": "gigaam-v3-ctc",
+   "name": "GigaAM-v3 CTC",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Русская модель без пунктуации.",
+   "languages": "только русский",
+   "language": "ru",
+   "memory_mib": 636,
+   "revision": "c3c611444004820c21c3b68312a41c83c1e4813b",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/gigaam-v3-ctc-gguf/c3c611444004820c21c3b68312a41c83c1e4813b/gigaam-v3-ctc-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/gigaam-v3-ctc-gguf/resolve/c3c611444004820c21c3b68312a41c83c1e4813b/gigaam-v3-ctc-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "gigaam-v3-ctc-Q8_0.gguf",
+     "size": 271803328,
+     "sha256": "71e5c82890e9e243a6bd7575f129f5d1bd2c3ca3ae79aab75cfb1a6934c6a62b"
+    }
+   ]
+  },
+  {
+   "id": "gigaam-v3-rnnt",
+   "name": "GigaAM-v3 RNNT",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Русская модель без пунктуации, другой декодер.",
+   "languages": "только русский",
+   "language": "ru",
+   "memory_mib": 638,
+   "revision": "8f30356b4607ae2d79353ab7dc9e5eea6dc46b48",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/gigaam-v3-rnnt-gguf/8f30356b4607ae2d79353ab7dc9e5eea6dc46b48/gigaam-v3-rnnt-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/gigaam-v3-rnnt-gguf/resolve/8f30356b4607ae2d79353ab7dc9e5eea6dc46b48/gigaam-v3-rnnt-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "gigaam-v3-rnnt-Q8_0.gguf",
+     "size": 273022880,
+     "sha256": "130d54450be2922144b265d90d453b781fc2b5adaee52a16954b00f3686201f7"
+    }
+   ]
+  },
+  {
+   "id": "gigaam-v3-e2e-rnnt",
+   "name": "GigaAM-v3 e2e RNNT",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Русская модель с пунктуацией, другой декодер.",
+   "languages": "только русский",
+   "language": "ru",
+   "memory_mib": 639,
+   "revision": "f719d70812344f4d0fb8c11c0887b190501a7465",
+   "urls": [
+    "https://blob.handy.computer/handy-computer/gigaam-v3-e2e-rnnt-gguf/f719d70812344f4d0fb8c11c0887b190501a7465/gigaam-v3-e2e-rnnt-Q8_0.gguf",
+    "https://huggingface.co/handy-computer/gigaam-v3-e2e-rnnt-gguf/resolve/f719d70812344f4d0fb8c11c0887b190501a7465/gigaam-v3-e2e-rnnt-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "gigaam-v3-e2e-rnnt-Q8_0.gguf",
+     "size": 273724832,
+     "sha256": "78d63b47723b7f8d78c6113a6ef983b5a86e2a86f6c273e1f5cb6967b1c4467a"
+    }
+   ]
+  }
+ ]
+}

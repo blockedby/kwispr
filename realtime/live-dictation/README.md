@@ -1,0 +1,359 @@
+# kwispr-live
+
+Live dictation for KDE Plasma 6 Wayland. Hold a key and speak: the text grows in an overlay in
+the bottom right corner. Release the key: the cleaned text is pasted into the focused field.
+Recognition is local. GigaAM-v4 (Russian) is the default; other models are downloaded and
+chosen in the settings window. This is separate from `kwispr.sh` and KDE Whisper and changes
+nothing of theirs; only the directory of GGUF models is shared.
+
+Needs `parec` and `pactl` (PulseAudio or PipeWire), `ydotool` with `ydotoold` listening on
+`/run/user/$UID/.ydotool_socket`, and KWin (KGlobalAccel, layer shell, `ext_data_control_v1`,
+`org_kde_kwin_keystate` 5). Building needs Podman.
+
+## Install and run
+
+```bash
+realtime/scripts/setup-dev.sh                        # or with /path/to/gigaam-v4 to copy it
+~/.local/share/kwispr-live/bin/kwispr-live           # tray icon and hotkey, logs to stderr
+```
+
+The script builds, downloads ONNX Runtime 1.32.0 (checked by SHA-256; `ORT_TGZ=file` skips
+the download) and installs:
+
+- the app, `kwispr-engine` with its libraries (`lib/engine`, built from the
+  crates.io `transcribe-cpp` 0.6.0), ONNX Runtime, the given model (checked by SHA-256) and the font licence
+  into `~/.local/share/kwispr-live`;
+- the menu entry `~/.local/share/applications/org.kwispr.Live.desktop` ("Kwispr Live") and
+  its icon `~/.local/share/icons/hicolor/scalable/apps/kwispr-live.svg`.
+
+It may be run while the app runs: the files are renamed into place. The app, engine and
+libraries it replaces are kept together in `~/.local/share/kwispr-live/previous`; to go back:
+
+```bash
+cd ~/.local/share/kwispr-live
+rm -r lib/engine
+cp -a --remove-destination previous/lib/. lib/
+cp -a --remove-destination previous/bin/. bin/
+```
+
+It adds no systemd unit and no autostart. To remove everything:
+
+```bash
+kwispr-live ctl quit
+rm -r ~/.local/share/kwispr-live          # GGUF models in ~/.local/share/kwispr/models stay
+rm -f ~/.local/share/applications/org.kwispr.Live.desktop \
+      ~/.local/share/icons/hicolor/scalable/apps/kwispr-live.svg \
+      ~/.config/autostart/org.kwispr.Live.desktop ~/.config/kwispr/live.toml
+```
+
+```bash
+kwispr-live                 # run; if it already runs, open its settings
+kwispr-live --settings      # run and show the settings window (the menu entry)
+kwispr-live --background    # run; do nothing if it already runs (autostart)
+kwispr-live ctl start|stop|toggle|cancel|settings|quit
+kwispr-live --print-config
+kwispr-live [--full-speed] [--model ID] --wav file.wav...   # 16 kHz mono PCM16
+```
+
+## Models
+
+The catalogue is `catalog.json`: the live GigaAM-v4, the full GigaAM-v4 and every model of
+`models/local-stt-catalog.json` that knows Russian, pinned by revision and SHA-256. The full
+GigaAM-v4 is not in the shared catalogue: the older KWispr's engine cannot run it.
+
+| Model | Text | Download | Runs on |
+| --- | --- | --- | --- |
+| GigaAM-v4 (default) | while speaking | 251 MB | processor, or a chosen [NVIDIA card](#gigaam-v4-on-an-nvidia-card) |
+| Nemotron 3.5 Streaming | while speaking | 751 MB | GPU |
+| Voxtral Realtime | while speaking | 3.3 GB | GPU, about 6 GB of its memory |
+| GigaAM-v4 полная (Russian and English, the whole recording at once) | after release | 255 MB | GPU or processor |
+| Whisper large-v3-turbo, Qwen3-ASR 1.7B, Parakeet TDT v3 | after release | 0.7–1.5 GB | GPU |
+| thirteen more under «Ещё модели» | after release | 46 MB–1.2 GB | GPU |
+
+- **Where.** GigaAM-v4 is in `~/.local/share/kwispr-live/model`; GGUF files are in
+  `~/.local/share/kwispr/models` (`KWISPR_MODEL_DIR`, `XDG_DATA_HOME`), as `kwispr-models.py`
+  keeps them, so each sees what the other installed. Files already there are only read; each
+  is hashed once. The ONNX and `ggml` models of older KWispr versions are a different format
+  and are not listed as installed.
+- **Downloading** starts only on a click, one at a time with a queue. It can be paused,
+  cancelled, and continued after a broken connection or a restart. A model is installed only
+  when every checksum matches. Proxy variables of the environment are used. GigaAM-v4 is
+  taken out of the APK of the public ParaSlov release by byte ranges.
+- **Removing** asks first, says if KDE Whisper is set to use the model, and is not offered
+  for the model in use.
+- **Switching** loads the new model while the old one works and swaps between dictations. If
+  both do not fit into the GPU's memory, the old one is unloaded first and the window says so.
+  If loading fails, the old one stays. The choice is remembered; if that model is gone at
+  start, GigaAM-v4 is used, else the models page opens.
+- **GPU.** GGUF models run in the child process `kwispr-engine`, on the device
+  [chosen](#where-models-run). Without Vulkan or the engine's libraries the app still starts
+  and GigaAM-v4 works.
+- **After-release models** show a small panel: «Слушаю» with the waveform, then «Распознаю».
+- **Threads.** The engine uses 2 threads on a GPU and 4 on the processor; with all of them a
+  loaded machine slowed a 5 s phrase many times over, and the texts are the same.
+  `KWISPR_ENGINE_THREADS` overrides.
+
+## Where models run
+
+«Где считать» applies to every GGUF model, the second pass included: «Автоматически» (the
+default: a discrete GPU, else an integrated one, else the processor), each graphics card, or
+the processor. The list comes from `kwispr-engine --devices`. The live GigaAM-v4 is different,
+[see below](#gigaam-v4-on-an-nvidia-card). The line under the setting says where the model in
+use really runs, and why if that is not the chosen card.
+
+A card is remembered by its UUID, PCI address and name, never by its index. If it is gone,
+the choice is automatic until it returns at a later load, and stays saved. A chosen card that
+has no room or fails to load is reported; the model stays where it was, and no other card is
+taken for it. `KWISPR_ENGINE_DEVICE=cpu`, meant for tests, keeps the engine on the processor
+whatever the setting says.
+
+Warm recognition after the release, median ms (Ryzen 7 7700, RTX 3080 Ti, its built-in
+Raphael graphics, load about 8-12, 15-22 for Whisper on the processor):
+
+| Model, speech | RTX 3080 Ti | Built-in graphics | Processor |
+| --- | --- | --- | --- |
+| GigaAM-v4 полная, 5 s / 15 s | 52 / 138 | 160 / 503 | 143 / 396 |
+| Whisper large-v3-turbo, 5 s / 15 s | 889 / 1025 | 6975 / 7366 | 5812 / 6019 |
+
+### GigaAM-v4 on an NVIDIA card
+
+The live GigaAM-v4 moves to a card only when an NVIDIA card is picked by name. «Автоматически»
+and «Процессор» keep it on the processor, and it cannot run on AMD or Intel graphics. The card
+is found by UUID, or PCI address, among those the NVIDIA driver lists.
+
+It needs CUDA 13 from the system and an optional component, which the app does not download
+yet:
+
+```
+~/.local/share/kwispr-live/cuda/     # `cuda/` beside `model_directory`
+  lib/    libonnxruntime.so, libonnxruntime_providers_shared.so and _cuda.so
+          (ONNX Runtime 1.32.0, gpu_cuda13 build), libcudnn*.so.9 (cuDNN 9)
+  model/  the FP32 graphs and gigaam-mobile.bin, named as in the int8 model
+```
+
+It runs in a `kwispr-engine` process of its own, since ONNX Runtime can be loaded only once per
+process: switching needs no restart, ending the process returns the card's memory, and a driver
+crash stays out of the app. When something is missing, CUDA fails to start, or it stops in the
+middle of a dictation, the processor takes over (hearing that dictation from its start) and the
+window says why. Choosing «Процессор» and then the card tries again.
+
+The point is a free processor, not speed. The engine makes CUDA sleep while the card works
+(by default it spins on a core). CPU time per minute of speech on a loaded Ryzen 7 7700 with an
+RTX 3080 Ti, 130 s of speech at real pace: 12–14 s on the processor (4 threads), 7 s with the
+card (16–17 s without the blocking wait). The engine holds about 1.4 GB of the card's memory.
+
+## Second pass
+
+«Уточнять текст после отпускания» (off by default) shows the live GigaAM-v4 text while the key
+is held and, on release, has the full GigaAM-v4 recognise the same audio again. The overlay
+keeps the live text with «уточняю…»; the text is pasted once. It works with the live GigaAM-v4
+only and needs the full one (255 MB, offered beside the switch). The full model is loaded in an
+engine process of its own while the switch is on.
+
+The live text is pasted instead when the full model fails or crashes, is still loading, takes
+longer than 1 s + 0.05 s per second of speech (2 s + 0.15 s without a discrete GPU), returns nothing, or
+returns under 70 % of the live words and at least two fewer. That last rule catches dropped
+phrases, not misheard words. An empty live text pastes nothing and skips the second pass.
+Pressing the key during the second pass pastes the live text of the previous phrase at once
+and records the new one; cancelling then discards the phrase.
+
+## Tray
+
+The icon is a sound wave before a text cursor: plain when ready, coral while recording,
+three dots while loading or finishing, an orange "!" on an error (details in the tooltip and
+the first menu line). Plasma colours it for light and dark panels. A left click opens the
+settings. The menu starts and finishes a dictation, cancels it, switches the model, filler removal and
+profanity handling, opens the settings and quits.
+
+## Settings window
+
+One window, drawn without a system title bar: drag it by the top strip, resize it by its
+edges, Esc or the cross closes it (the app stays in the tray). Tab, Shift+Tab, Space, Enter
+and the arrows (menus, the tail slider) work everywhere.
+
+- The stage: the hotkey as a keycap that sinks when the real key is pressed (click it to
+  capture a new one), the mode, and the overlay typing a sample that goes through the same
+  cleaner as your dictations. A dictation made while this window has the focus is shown
+  there and pasted nowhere.
+- Microphone (monitors of outputs are not listed) with a 5 s check that stores nothing;
+  filler and profanity cleaning; English terms in Latin and «Свои слова»; paste method and
+  recording tail; start at login.
+- «Свои слова»: the user's own words, each with how to write it and, optionally, how it is
+  heard, and a «Проверить» line that converts a typed phrase exactly as dictation would.
+- «Модель»: the model in use and «Сменить», which slides to the models page. The arrow or Esc
+  returns. Below it, the second pass switch.
+
+Every choice applies at once, or right after the running dictation, and is saved. If the saved
+settings cannot be read, the window says so and offers to reset them, keeping a `.bak` copy.
+
+Captured keys need Ctrl, Alt or Meta unless they type nothing (`F1`..`F35`, `Pause`,
+`ScrollLock`, `Insert`, `Menu`, `Print`); the paste combinations and `Ctrl+.` are refused.
+A combination that another program owns never reaches the window: nothing happens. With the
+default XKB layout `F13`..`F18` arrive as other keys (`XF86Tools`, `XF86Launch5`..`9`), so
+they cannot be captured, and `hotkey = "F18"` in the file registers but never fires.
+
+The window follows the system's light or dark scheme and the KDE animation speed (0 turns
+motion off). The stage stops 3 s after the window loses focus.
+
+The text fields are the app's own (GPUI has none): typing in any layout, composing, selection,
+Ctrl+A/C/X/V, Shift+Insert, word jumps with Ctrl; no undo, no double-click word selection
+and no context menu.
+
+## Access for other programs
+
+The switch «Доступ для других программ» (off by default) opens an OpenAI-compatible API at
+`http://127.0.0.1:19660/v1`, on this computer only. It applies at once. `api_port` in the
+config file changes the port.
+
+```bash
+curl http://127.0.0.1:19660/v1/audio/transcriptions -F file=@speech.ogg -F response_format=text
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:19660/v1", api_key="local")  # the key is not checked
+with open("speech.wav", "rb") as audio:
+    print(client.audio.transcriptions.create(model="whisper-1", file=audio).text)
+```
+
+| Request | Answer |
+|---|---|
+| `POST /v1/audio/transcriptions` | multipart `file`; optional `model`, `language`, `response_format` (`json`, `text`). Other fields, `prompt` among them, are ignored; streaming is refused |
+| `GET /v1/models` | the installed models, the default first |
+| `GET /health` | `{"status":"ok"}` |
+
+- The default model is the full GigaAM-v4 when installed, otherwise the one chosen in the app.
+  `whisper-1`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `default` mean it too. Nothing
+  is ever downloaded for a request.
+- The text gets the same cleanup and words as a dictation.
+- 16-bit WAV is read directly; other formats need `ffmpeg`. A recording is at most 30 minutes
+  and a request 100 MB. A long one is recognized in pieces cut at quiet places.
+- Dictation goes first: requests wait while one runs. The service keeps a model of its own,
+  unloaded after 5 idle minutes. Four requests at once; the next gets `429`.
+- Web pages are refused (`Origin`, `Host`, no CORS headers). There is no key: any program or
+  user of this computer can connect. Neither audio nor text is kept or logged.
+
+## For AI agents (MCP)
+
+`kwispr-live mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on
+stdin and stdout, so that Claude Code, Codex, T3 Code and other agents can turn audio files
+into text. It is a client of the API above: the app must be running with «Доступ для других
+программ» on. It needs no display, loads no model, logs nothing and never starts the app or
+touches the microphone.
+
+Claude Code:
+
+```bash
+claude mcp add --scope user kwispr -- ~/.local/share/kwispr-live/bin/kwispr-live mcp
+```
+
+Other clients, in their JSON config (write the full path, `~` is usually not expanded):
+
+```json
+{
+  "mcpServers": {
+    "kwispr": {
+      "command": "/home/YOU/.local/share/kwispr-live/bin/kwispr-live",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+| Tool | Does |
+|---|---|
+| `transcribe_audio` | `path` (absolute), optional `model` and `language`; returns the text |
+| `list_models` | the installed models and the default |
+
+- With `ffmpeg` a file of any length and size, video included, is decoded and sent in
+  5-minute parts cut at quiet places; without it only 16-bit WAV up to 30 minutes and 100 MB
+  is taken. A damaged file is refused or its transcript carries a warning.
+- A long file takes minutes. Progress is reported to clients that ask for it; a client with a
+  short tool timeout (`tool_timeout_sec` in Codex) may need a longer one.
+- The protocol revisions 2024-11-05 to 2025-11-25 (with `initialize`) and 2026-07-28 are
+  served.
+- `kwispr-live --config FILE mcp` takes the port from another config file.
+
+## Configuration
+
+For developers; the app never shows it to users. `~/.config/kwispr/live.toml`, or
+`--config FILE`. The file is optional and so is every key. `threads`, paths, `device`,
+`gpu_id` and `max_seconds` are set in the file only and need a restart. Edits are read when
+the window is opened or focused. `config.env` is never written; of it, only `KWISPR_MODEL` and
+`KWISPR_MEETING_MODEL` are read, to warn before removing a model.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `hotkey` | `"F9"` | Letter, digit, ASCII punctuation, `F1`..`F35`, `Space`, `Pause`, `ScrollLock`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Menu`, `Print` or a punctuation name (`Plus`, `Period`, ...), with `Ctrl+`, `Shift+`, `Alt+`, `Meta+`. `Ctrl+.` is refused: KDE Whisper uses it. |
+| `mode` | `"hold"` | `"hold"`, or `"toggle"`: press to start, press again to stop. |
+| `audio_device` | `""` | PulseAudio source name (`pactl list short sources`); empty is the default. |
+| `stop_delay_ms` | `300` | Recording continues this long after release, so endings are not cut. |
+| `max_seconds` | `300` | On reaching it the dictation is finished and pasted. |
+| `paste` | `"shift-insert"` | `"shift-insert"`, `"ctrl-v"`, `"ctrl-shift-v"` (terminals) or `"none"` (clipboard only). |
+| `fillers` | `true` | Remove filler words. |
+| `profanity` | `"off"` | `"off"`, `"remove"` or `"mask"`. |
+| `english_terms` | `true` | Write builtin developer terms in Latin ([text-cleanup](../text-cleanup/README.md)). |
+| `words` | `[]` | Own words, `{ written, heard = [..] }`; they apply with `english_terms` off too. |
+| `model` | `"gigaam-v4"` | Catalogue id; the window sets it. |
+| `refine` | `false` | The [second pass](#second-pass). |
+| `compute` | `""` | [Where models run](#where-models-run); the window writes it. |
+| `models_directory` | `~/.local/share/kwispr/models` | GGUF models. |
+| `engine` | `""` | `kwispr-engine`; empty is the one beside the app. |
+| `model_directory` | `~/.local/share/kwispr-live/model` | GigaAM-v4. |
+| `model_family` | `"gigaam-v4-rnnt"` | |
+| `ort_library` | `~/.local/share/kwispr-live/lib/libonnxruntime.so` | |
+| `threads` | `4` | 1..8, for the main network. |
+| `device` | `"cpu"` | Unused, kept so that older files load; `compute` decides. |
+| `gpu_id` | `""` | PCI device id for drawing the overlay, such as `"0x2208"`. |
+
+## Behaviour worth knowing
+
+- The microphone is open only while dictating. `parec` delivers its first audio about
+  35-70 ms after the press, so it is not kept running.
+- A press while the previous dictation is still being finished is ignored (during the second
+  pass it is not: see [above](#second-pass)).
+- A hold shorter than 0.3 s with no recognized words is dropped.
+- Pasting waits until Ctrl, Shift, Alt, Meta and AltGr are up, at most 5 s; after that the
+  text is left in the clipboard.
+- The clipboard is restored after the target has read the text, with every type it offered.
+  One exception: from a Qt picture the three EPS renderings are not kept (each takes a second
+  to produce; the PNG and other formats are). If something cannot be read within 2 s or the
+  whole exceeds 64 MB, the clipboard keeps the dictated text and the log says why.
+- The restored clipboard is served by kwispr-live. After it quits, whether the content stays
+  depends on Klipper.
+- With `shift-insert` the primary selection gets the text too (some programs paste that one)
+  and is restored the same way.
+- Both the temporary and the restored contents carry `x-kde-passwordManagerHint`, so Klipper
+  adds no history entries. Text left for a manual paste does not.
+- "Не вставилось" means `ydotool` failed or nothing read the clipboard after the keys, for
+  example when no text field had focus. A program that accepts only the other paste shortcut
+  looks the same: change `paste`.
+- `KWISPR_LIVE_INSTANCE=name` gives a second copy its own lock, socket, hotkey component,
+  app id and autostart entry, for testing next to the installed one.
+  `KWISPR_LIVE_THEME=light|dark` and `KWISPR_LIVE_MOTION=reduce` override the system.
+- KGlobalAccel grants an already used key to a second program, so the app asks first and
+  shows "Клавиша ... занята другой программой" instead of taking it.
+
+## Build and test
+
+```bash
+cd realtime
+./build-in-podman.sh                                   # release build of the app
+./build-in-podman.sh build --release -p speech-core --features transcribe-cpp --bin kwispr-engine
+./build-in-podman.sh test --release --features speech-core/transcribe-cpp
+./build-in-podman.sh fmt --check
+./build-in-podman.sh clippy --release --all-targets --features speech-core/transcribe-cpp -- -D warnings
+```
+
+The cache is `~/.cache/kwispr-rt-gpui`; `IMAGE=` reuses an existing Arch image with Rust and
+the packages from `Containerfile`; `JOBS=` defaults to 10. Versions are pinned in
+`realtime/Cargo.lock` (`gpui` 0.3.0, `ksni` 0.3.9, `ort` 2.0.0-rc.15).
+
+## Overlay notes (CachyOS, Plasma 6.8, RTX 3080 Ti + Raphael iGPU)
+
+- Layer-shell overlay, click-through and no keyboard focus work with stock GPUI.
+- GPUI picks the compositor's GPU (the iGPU here).
+- Lifting Ctrl+Shift before the main key can make autorepeat match a bare binding, which then
+  gets a release without a press. Such releases are ignored.
+- A modifier-only binding reports press and release together, so it cannot be held.

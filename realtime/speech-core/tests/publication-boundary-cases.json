@@ -1,0 +1,58 @@
+{
+  "description": "Synthetic public token cases for publication only, without acoustic inference, private audio or transcript. IDs/pieces are from the pinned 1024-piece GigaAM vocabulary. Feed each packet partition, then flush; compare canonical finals by segmentId (latest revision), never by appending every partial.",
+  "cases": [
+    {
+      "name": "two_short_speakers_same_output",
+      "tokens": [313, 898, 818, 934],
+      "pieces": ["▁Да", ".", "▁нет", "?"],
+      "frames": [10, 11, 25, 26],
+      "packetPartitions": [[4], [2, 2], [1, 1, 1, 1]],
+      "expectedFinalTextsAfterFlush": ["Да.", "нет?"],
+      "expectation": "Each complete sentence receives its own stable ID, regardless of packet partition. A residual partial must be returned in the same accept call after publishing an earlier final. The last punctuation may await next-word evidence or flush. The two speaker intervals must not be merged merely because one inference call released both."
+    },
+    {
+      "name": "ellipsis_is_one_punctuation_piece",
+      "tokens": [313, 481, 818, 898],
+      "pieces": ["▁Да", "...", "▁нет", "."],
+      "frames": [10, 11, 25, 26],
+      "packetPartitions": [[4], [2, 2], [1, 1, 1, 1]],
+      "expectedFinalTextsAfterFlush": ["Да...", "нет."],
+      "expectation": "Never commit only the first character of piece481. End offset5 is a token boundary; end offset3 is inside the ellipsis. Prefix acknowledgment must keep the acoustic state and absolute frames."
+    },
+    {
+      "name": "decimal_period_is_not_a_sentence_boundary",
+      "tokens": [80, 880, 965, 993, 898, 991, 960, 898],
+      "pieces": ["▁В", "▁", "1", "5", ".", "3", "0", "."],
+      "frames": [1, 2, 3, 3, 4, 5, 5, 6],
+      "packetPartitions": [[8], [5, 3], [1, 1, 1, 1, 1, 1, 1, 1]],
+      "expectedFinalTextsAfterFlush": ["В 15.30."],
+      "forbiddenFinalTexts": ["В 15.", "30."],
+      "expectation": "A packet ending in period cannot prove a word/sentence boundary: following digit pieces can continue a decimal or clock value. Delay punctuation commitment until a following word boundary, silence endpoint or explicit flush."
+    },
+    {
+      "name": "russian_date_survives_arbitrary_packet_boundaries",
+      "tokens": [880, 965, 966, 898, 965, 966, 898, 966, 960, 966, 993, 898],
+      "pieces": ["▁", "1", "2", ".", "1", "2", ".", "2", "0", "2", "5", "."],
+      "frames": [0, 1, 1, 2, 3, 3, 4, 5, 5, 5, 5, 6],
+      "packetPartitions": [[12], [4, 3, 5], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]],
+      "expectedFinalTextsAfterFlush": ["12.12.2025."],
+      "expectation": "Internal periods remain inside the date. Drop SentencePiece's initial dummy space exactly once across all prefix acknowledgments; no leading-word character may disappear."
+    },
+    {
+      "name": "final_and_residual_partial_are_visible_together",
+      "tokens": [313, 898, 818],
+      "pieces": ["▁Да", ".", "▁нет"],
+      "frames": [10, 11, 25],
+      "packetPartitions": [[3], [2, 1]],
+      "expectedFinalTextsAfterFlush": ["Да.", "нет"],
+      "expectation": "When finalizing the first sentence, also emit the remaining text as the next segment's partial immediately. It must not temporarily disappear until another AudioRecord packet arrives. Subsequent flush finalizes that same segment ID once."
+    }
+  ],
+  "additionalInvariants": [
+    "Every emitted interval satisfies originMs <= startMs <= endMs <= latest real input endMs; internal right-context padding does not advance this clock.",
+    "Prefix retirement must preserve absolute emission frame numbers and RNNT previous/h/c/prediction/cache state.",
+    "After reset, generation changes and no old caption ID is reused; first input may have nonzero absolute startSample.",
+    "Repeated flush returns no extra finals. Punctuation-only suffixes never create an empty speaker card.",
+    "All complete boundaries in a single engine output are drained before returning the final remaining partial."
+  ]
+}

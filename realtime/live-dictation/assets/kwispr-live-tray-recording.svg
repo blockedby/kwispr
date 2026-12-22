@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <style type="text/css" id="current-color-scheme">
+    .ColorScheme-Text { color: #232629; }
+    .ColorScheme-NeutralText { color: #f67400; }
+  </style>
+  <rect fill="#ff6b57" x="0" y="4" width="2" height="8" rx="1"/>
+  <rect fill="#ff6b57" x="3" y="1" width="2" height="14" rx="1"/>
+  <rect fill="#ff6b57" x="6" y="3" width="2" height="10" rx="1"/>
+  <path class="ColorScheme-Text" fill="currentColor" d="M9 1h2.5l.5.5.5-.5H15v2h-2v10h2v2h-2.5l-.5-.5-.5.5H9v-2h2V3H9z"/>
+</svg>
