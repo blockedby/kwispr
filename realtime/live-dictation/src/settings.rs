@@ -8,6 +8,7 @@ mod dictionary;
 mod field;
 mod models;
 mod stage;
+mod update;
 
 use std::{
     cell::Cell,
@@ -127,6 +128,10 @@ pub struct State {
     pub lan_addresses: Vec<std::net::Ipv4Addr>,
     /// Why the live model is not on the chosen card.
     pub note: Option<String>,
+    /// Newer versions of the program.
+    pub update: crate::update::Status,
+    /// The window is wanted on the update page; the number grows with every request.
+    pub update_asked: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +147,7 @@ enum Sub {
     Models,
     Words,
     Access,
+    Update,
 }
 
 struct Tween {
@@ -229,7 +235,12 @@ fn is_dark(appearance: WindowAppearance) -> bool {
 
 impl Settings {
     fn new(state: State, sender: Sender, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let page = state.show_models > 0;
+        let page = state.show_models > 0 || state.update_asked.is_some();
+        let sub = if state.update_asked.is_some() {
+            Sub::Update
+        } else {
+            Sub::Models
+        };
         let root = cx.focus_handle();
         window.focus(&root, cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
@@ -268,7 +279,7 @@ impl Settings {
         Self {
             state,
             sender,
-            sub: Sub::Models,
+            sub,
             words_scroll: ScrollHandle::new(),
             written,
             heard,
@@ -331,6 +342,10 @@ impl Settings {
         if state.show_models != self.state.show_models {
             self.page = true;
             self.sub = Sub::Models;
+        }
+        if state.update_asked != self.state.update_asked && state.update_asked.is_some() {
+            self.page = true;
+            self.sub = Sub::Update;
         }
         if state.config.words != self.state.config.words {
             self.removing = None;
@@ -452,6 +467,9 @@ impl Settings {
             return;
         }
         let Some((id, _)) = focused else { return };
+        if self.page && self.sub == Sub::Update {
+            return;
+        }
         if self.page {
             if let Some((_, child)) = self
                 .row_at
@@ -493,6 +511,7 @@ impl Settings {
             (None, Sub::Models) => "change-model",
             (None, Sub::Words) => "words-open",
             (None, Sub::Access) => "access-open",
+            (None, Sub::Update) => "update-open",
         }
         .into();
         let handle = self.handle(&id, cx);
@@ -727,7 +746,14 @@ impl Settings {
                     .font_weight(FontWeight::MEDIUM)
                     .child(TITLE),
             )
-            .child(close)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(self.version_control(colors, cx))
+                    .child(close),
+            )
     }
 
     /// The panel with its shadow and the invisible resize edges around it.
@@ -852,6 +878,7 @@ impl Render for Settings {
             Sub::Models => self.models_page(colors, cx),
             Sub::Words => self.words_page(colors, cx),
             Sub::Access => self.access_page(colors, cx),
+            Sub::Update => self.update_page(colors, cx),
         });
         let at = |offset: f32| {
             div()

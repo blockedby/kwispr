@@ -54,6 +54,8 @@ pub struct View {
     pub models: Vec<(String, String)>,
     /// The one in use or on its way.
     pub model: Option<String>,
+    /// What there is to say about a newer version.
+    pub update: Option<String>,
 }
 
 pub struct Tray {
@@ -210,6 +212,14 @@ impl ksni::Tray for Tray {
             }
             .into(),
             ksni::MenuItem::Separator,
+            StandardItem {
+                label: self.view.update.clone().unwrap_or_default(),
+                icon_name: "system-software-update".into(),
+                visible: self.view.update.is_some(),
+                activate: Box::new(|this: &mut Self| this.send(Event::ShowUpdate)),
+                ..Default::default()
+            }
+            .into(),
             StandardItem {
                 label: "Настройки…".into(),
                 icon_name: "configure".into(),
