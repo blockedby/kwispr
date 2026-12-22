@@ -272,7 +272,9 @@ impl Settings {
 
     /// Whether the stage should run: the window is seen and was used lately.
     fn animating(&self, window: &Window) -> bool {
-        self.motion > 0.
+        // The models page has nothing that runs by itself.
+        !self.page
+            && self.motion > 0.
             && window.is_visible()
             && (window.is_window_active()
                 || self.blurred.is_some_and(|at| at.elapsed() < IDLE_AFTER))
