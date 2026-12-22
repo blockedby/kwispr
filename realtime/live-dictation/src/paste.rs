@@ -12,6 +12,7 @@ use crate::{
 };
 
 const IN_CLIPBOARD: &str = "Не вставилось: текст в буфере обмена";
+const NO_YDOTOOL: &str = "ydotool не установлен: текст в буфере обмена";
 const NO_CLIPBOARD: &str = "Буфер обмена недоступен";
 
 /// How long held modifiers are waited out before giving up.
@@ -42,7 +43,10 @@ fn ydotool(args: &[&str]) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
-        .map_err(|e| format!("ydotool: {e}"))?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => NO_YDOTOOL.to_string(),
+            _ => format!("ydotool: {e}"),
+        })?;
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
@@ -131,7 +135,11 @@ impl Paster {
         let pressed = Instant::now();
         if let Err(error) = press(method) {
             log::error!("{error}");
-            return keep(IN_CLIPBOARD);
+            return keep(if error == NO_YDOTOOL {
+                NO_YDOTOOL
+            } else {
+                IN_CLIPBOARD
+            });
         }
 
         let last_read = || {
