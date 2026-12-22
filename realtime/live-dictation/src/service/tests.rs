@@ -65,7 +65,7 @@ pub fn rig(name: &str, idle: Duration) -> Rig {
     let (sender, loads) = mpsc::channel();
     let load: Loader = Arc::new(move |spec: &Spec| {
         let _ = sender.send(spec.clone());
-        let live = matches!(spec.source, Source::Gigaam(_));
+        let live = matches!(spec.source, Source::Gigaam(..));
         Ok(Box::new(Fake { heard: 0, live }) as Box<dyn StreamingSession>)
     });
     Rig {
@@ -109,14 +109,11 @@ fn an_unknown_or_absent_model_is_refused_and_nothing_loads() {
         ask(&rig.service, request(10, Some(REFINER))),
         Err(Error::NotInstalled(REFINER.into()))
     );
-    let english = Request {
-        language: Some("en".into()),
+    let german = Request {
+        language: Some("de".into()),
         ..request(10, None)
     };
-    assert!(matches!(
-        ask(&rig.service, english),
-        Err(Error::Language(_))
-    ));
+    assert!(matches!(ask(&rig.service, german), Err(Error::Language(_))));
     assert_eq!(rig.loads.try_iter().count(), 0);
     let ids: Vec<_> = rig.service.models().into_iter().map(|m| m.id).collect();
     assert_eq!(ids, ["gigaam-v4"]);
@@ -146,4 +143,13 @@ fn a_dictation_goes_first_and_an_idle_model_is_unloaded() {
     std::thread::sleep(Duration::from_millis(600));
     ask(&rig.service, request(10, None)).unwrap();
     assert_eq!(rig.loads.try_iter().count(), 2);
+}
+
+#[test]
+fn gigaam_v4_knows_english_and_v3_does_not() {
+    assert!(gigaam_speaks("gigaam-v4", "en"));
+    assert!(gigaam_speaks("gigaam-v4-e2e-rnnt", "en-US"));
+    assert!(gigaam_speaks("gigaam-v3-e2e-ctc", "ru-RU"));
+    assert!(!gigaam_speaks("gigaam-v3-e2e-ctc", "en"));
+    assert!(!gigaam_speaks("gigaam-v4", "de"));
 }

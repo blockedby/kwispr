@@ -10,7 +10,7 @@ use std::{path::PathBuf, sync::mpsc};
 
 use speech_core::{Device, ModelDescription, wire};
 
-use crate::config::{Config, DeviceKind};
+use crate::{config::Config, cuda::Cuda};
 use catalog::{Catalog, DEFAULT, Group, Kind, Model};
 use download::{Downloads, Progress};
 use store::{Presence, Store};
@@ -73,14 +73,14 @@ pub struct Spec {
 
 #[derive(Debug, Clone)]
 pub enum Source {
-    Gigaam(ModelDescription),
+    Gigaam(ModelDescription, Cuda),
     Gguf(wire::Load),
 }
 
 impl PartialEq for Source {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Gigaam(a), Self::Gigaam(b)) => a.directory == b.directory,
+            (Self::Gigaam(a, on), Self::Gigaam(b, to)) => a.directory == b.directory && on == to,
             (Self::Gguf(a), Self::Gguf(b)) => a == b,
             _ => false,
         }
@@ -118,19 +118,17 @@ pub fn store_of(config: &Config) -> Store {
 /// How to load `model` with these settings.
 pub fn spec(config: &Config, store: &Store, model: &Model) -> Spec {
     let source = match model.kind {
-        Kind::Gigaam => Source::Gigaam(ModelDescription {
-            family: config.model_family.clone(),
-            directory: config.model_directory.clone(),
-            threads: config.threads,
-            device: match config.device {
-                DeviceKind::Cpu => Device::Cpu,
-                DeviceKind::Cuda => Device::Cuda {
-                    device_id: 0,
-                    all_networks: true,
-                },
+        Kind::Gigaam => Source::Gigaam(
+            // The processor's description; a chosen NVIDIA card goes beside it.
+            ModelDescription {
+                family: config.model_family.clone(),
+                directory: config.model_directory.clone(),
+                threads: config.threads,
+                device: Device::Cpu,
+                profile_prefix: None,
             },
-            profile_prefix: None,
-        }),
+            crate::cuda::plan(config),
+        ),
         Kind::Gguf => Source::Gguf(wire::Load {
             model: store
                 .path(model, &model.parts[0])

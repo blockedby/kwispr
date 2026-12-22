@@ -113,6 +113,8 @@ pub struct State {
     pub runs_on: Option<device::Info>,
     /// Why other programs cannot connect although the switch is on.
     pub api_error: Option<String>,
+    /// Why the live model is not on the chosen card.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

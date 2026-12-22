@@ -7,6 +7,7 @@ mod clipboard;
 mod compute;
 mod config;
 mod control;
+mod cuda;
 mod devices;
 mod hotkey;
 mod http;

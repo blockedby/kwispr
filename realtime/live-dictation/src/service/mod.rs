@@ -72,7 +72,7 @@ impl std::fmt::Display for Error {
                 "model {id:?} is not installed; download it in the settings of Kwispr Live"
             ),
             Self::NoModel => write!(f, "no speech model is installed"),
-            Self::Language(model) => write!(f, "model {model:?} recognizes only Russian (ru)"),
+            Self::Language(model) => write!(f, "model {model:?} does not recognize this language"),
             Self::Load(why) => write!(f, "the model did not load: {why}"),
             Self::Recognition => write!(f, "recognition failed"),
         }
@@ -94,6 +94,12 @@ pub struct Transcription {
     /// Cleaned and with the user's words, as dictation pastes it.
     pub text: String,
     pub model: String,
+}
+
+/// GigaAM knows Russian; since v4 English as well.
+fn gigaam_speaks(id: &str, language: &str) -> bool {
+    let language = language.split('-').next().unwrap_or_default();
+    language == "ru" || language == "en" && id.starts_with("gigaam-v4")
 }
 
 struct Job {
@@ -243,7 +249,7 @@ impl Place {
         let language = request.language.filter(|l| !l.is_empty());
         if let Some(language) = &language
             && model.id.starts_with("gigaam")
-            && !language.split('-').next().is_some_and(|l| l == "ru")
+            && !gigaam_speaks(&model.id, language)
         {
             return Err(Error::Language(model.id.clone()));
         }

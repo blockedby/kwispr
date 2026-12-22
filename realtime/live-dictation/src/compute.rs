@@ -74,9 +74,11 @@ pub struct View<'a> {
     pub devices: &'a [Info],
     /// The name of the model in use.
     pub model: Option<&'a str>,
-    /// The model in use is the live GigaAM-v4, which is not moved by this choice.
-    pub fixed: bool,
-    /// Where the GGUF model in use runs.
+    /// The model in use is the live GigaAM-v4, which only an NVIDIA card takes over.
+    pub gigaam: bool,
+    /// Why it stayed on the processor although a card was chosen.
+    pub note: Option<&'a str>,
+    /// Where the model in use runs; `None` for GigaAM-v4 on the processor.
     pub runs_on: Option<&'a Info>,
     /// Where the second pass runs.
     pub second: Option<&'a Info>,
@@ -89,12 +91,20 @@ pub fn line(view: &View) -> (String, bool) {
     let name = view.model.unwrap_or("Модель");
     let label = |d: &Info| label(d, view.devices);
     let wanted = view.choice.find(view.devices).map(|i| &view.devices[i]);
-    if let Choice::Card { name, .. } = view.choice
+    let second = || match view.second {
+        Some(second) => format!(" Уточнение считает: {}.", label(second)),
+        None => String::new(),
+    };
+    if let Choice::Card { name: card, .. } = view.choice
         && wanted.is_none()
     {
-        let card = saved_label(name);
+        let card = saved_label(card);
+        let live = match (view.gigaam, view.runs_on) {
+            (true, None) => format!(" {name} считает на процессоре."),
+            _ => String::new(),
+        };
         return (
-            format!("Видеокарта {card} не найдена. Пока выбор автоматический, ваш сохранён."),
+            format!("Видеокарта {card} не найдена. Пока выбор автоматический, ваш сохранён.{live}"),
             true,
         );
     }
@@ -105,15 +115,31 @@ pub fn line(view: &View) -> (String, bool) {
             ""
         }
     };
-    if view.fixed {
-        let tail = match view.second {
-            Some(second) => format!(" Уточнение считает: {}.", label(second)),
-            None => " Выбор действует на другие модели.".into(),
-        };
-        return (format!("{name} всегда считает на процессоре.{tail}"), false);
-    }
     if view.loading {
         return ("Модель загружается…".into(), false);
+    }
+    if view.gigaam {
+        return match (view.runs_on, view.note) {
+            (Some(card), _) => (
+                format!(
+                    "{name} сейчас считает: {}.{}",
+                    label(wanted.unwrap_or(card)),
+                    second()
+                ),
+                false,
+            ),
+            (None, Some(why)) => (
+                format!("{name} считает на процессоре: {why}.{}", second()),
+                true,
+            ),
+            (None, None) => {
+                let tail = match view.second {
+                    Some(_) => second(),
+                    None => " Перенести его можно только на карту NVIDIA.".into(),
+                };
+                (format!("{name} считает на процессоре.{tail}"), false)
+            }
+        };
     }
     let Some(runs_on) = view.runs_on else {
         return (
@@ -175,7 +201,8 @@ mod tests {
             choice,
             devices,
             model: Some("Whisper"),
-            fixed: false,
+            gigaam: false,
+            note: None,
             runs_on: devices.first(),
             second: None,
             loading: false,
@@ -220,13 +247,30 @@ mod tests {
             "{text}"
         );
         let mut live = view(&cpu, &devices);
-        live.fixed = true;
+        live.gigaam = true;
         live.model = Some("GigaAM-v4");
+        live.runs_on = None;
+        let (text, bad) = line(&live);
         assert!(
-            line(&live)
-                .0
-                .starts_with("GigaAM-v4 всегда считает на процессоре.")
+            !bad && text.starts_with("GigaAM-v4 считает на процессоре."),
+            "{text}"
         );
+        live.note = Some("нет CUDA");
+        assert_eq!(
+            line(&live),
+            ("GigaAM-v4 считает на процессоре: нет CUDA.".into(), true)
+        );
+        let card = devices[0].choice();
+        live.choice = &card;
+        live.note = None;
+        live.runs_on = devices.first();
+        assert_eq!(
+            line(&live).0,
+            "GigaAM-v4 сейчас считает: NVIDIA RTX 3080 Ti."
+        );
+        live.choice = &gone;
+        live.runs_on = None;
+        assert!(line(&live).0.ends_with("GigaAM-v4 считает на процессоре."));
         let mut on_cpu = view(&cpu, &devices);
         on_cpu.runs_on = devices.last();
         assert!(line(&on_cpu).0.ends_with("медленнее видеокарты."));

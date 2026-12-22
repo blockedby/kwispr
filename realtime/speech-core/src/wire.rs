@@ -6,6 +6,8 @@ use std::io::{self, Read, Write};
 use crate::{Event, SegmentId, Transcript};
 
 pub const LOAD: u8 = b'L';
+/// The live GigaAM-v4 on CUDA; see [`LoadGigaam`].
+pub const LOAD_GIGAAM: u8 = b'G';
 pub const PUSH: u8 = b'P';
 pub const FINISH: u8 = b'F';
 pub const RESET: u8 = b'R';
@@ -68,6 +70,27 @@ impl Load {
             live: fields.next()? == "1",
             memory_mib: fields.next()?.parse().ok()?,
             device: fields.next().unwrap_or_default().into(),
+        })
+    }
+}
+
+/// GigaAM-v4 on the first CUDA device the engine is allowed to see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadGigaam {
+    pub directory: String,
+    pub threads: usize,
+}
+
+impl LoadGigaam {
+    pub fn encode(&self) -> Vec<u8> {
+        format!("{}\0{}", self.directory, self.threads).into_bytes()
+    }
+
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        let (directory, threads) = std::str::from_utf8(payload).ok()?.split_once('\0')?;
+        Some(Self {
+            directory: directory.into(),
+            threads: threads.parse().ok()?,
         })
     }
 }
@@ -173,6 +196,11 @@ mod tests {
             device: "cpu".into(),
         };
         assert_eq!(Load::decode(&load.encode()), Some(load));
+        let gigaam = LoadGigaam {
+            directory: "/m/a b".into(),
+            threads: 1,
+        };
+        assert_eq!(LoadGigaam::decode(&gigaam.encode()), Some(gigaam));
         assert_eq!(decode_samples(&encode_samples(&[0.5, -1.])), [0.5, -1.]);
     }
 }

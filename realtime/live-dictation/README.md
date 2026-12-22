@@ -63,7 +63,7 @@ GigaAM-v4 is not in the shared catalogue: the older KWispr's engine cannot run i
 
 | Model | Text | Download | Runs on |
 | --- | --- | --- | --- |
-| GigaAM-v4 (default) | while speaking | 251 MB | processor |
+| GigaAM-v4 (default) | while speaking | 251 MB | processor, or a chosen [NVIDIA card](#gigaam-v4-on-an-nvidia-card) |
 | Nemotron 3.5 Streaming | while speaking | 751 MB | GPU |
 | Voxtral Realtime | while speaking | 3.3 GB | GPU, about 6 GB of its memory |
 | GigaAM-v4 полная (Russian and English, the whole recording at once) | after release | 255 MB | GPU or processor |
@@ -97,8 +97,9 @@ GigaAM-v4 is not in the shared catalogue: the older KWispr's engine cannot run i
 
 «Где считать» applies to every GGUF model, the second pass included: «Автоматически» (the
 default: a discrete GPU, else an integrated one, else the processor), each graphics card, or
-the processor. The live GigaAM-v4 runs on the processor through ONNX Runtime whatever is
-chosen, and the window says so. The list comes from `kwispr-engine --devices`.
+the processor. The list comes from `kwispr-engine --devices`. The live GigaAM-v4 is different,
+[see below](#gigaam-v4-on-an-nvidia-card). The line under the setting says where the model in
+use really runs, and why if that is not the chosen card.
 
 A card is remembered by its UUID, PCI address and name, never by its index. If it is gone,
 the choice is automatic until it returns at a later load, and stays saved. A chosen card that
@@ -113,6 +114,33 @@ Raphael graphics, load about 8-12, 15-22 for Whisper on the processor):
 | --- | --- | --- | --- |
 | GigaAM-v4 полная, 5 s / 15 s | 52 / 138 | 160 / 503 | 143 / 396 |
 | Whisper large-v3-turbo, 5 s / 15 s | 889 / 1025 | 6975 / 7366 | 5812 / 6019 |
+
+### GigaAM-v4 on an NVIDIA card
+
+The live GigaAM-v4 moves to a card only when an NVIDIA card is picked by name. «Автоматически»
+and «Процессор» keep it on the processor, and it cannot run on AMD or Intel graphics. The card
+is found by UUID, or PCI address, among those the NVIDIA driver lists.
+
+It needs CUDA 13 from the system and an optional component, which the app does not download
+yet:
+
+```
+~/.local/share/kwispr-live/cuda/     # `cuda/` beside `model_directory`
+  lib/    libonnxruntime.so, libonnxruntime_providers_shared.so and _cuda.so
+          (ONNX Runtime 1.32.0, gpu_cuda13 build), libcudnn*.so.9 (cuDNN 9)
+  model/  the FP32 graphs and gigaam-mobile.bin, named as in the int8 model
+```
+
+It runs in a `kwispr-engine` process of its own, since ONNX Runtime can be loaded only once per
+process: switching needs no restart, ending the process returns the card's memory, and a driver
+crash stays out of the app. When something is missing, CUDA fails to start, or it stops in the
+middle of a dictation, the processor takes over (hearing that dictation from its start) and the
+window says why. Choosing «Процессор» and then the card tries again.
+
+The point is a free processor, not speed. The engine makes CUDA sleep while the card works
+(by default it spins on a core). CPU time per minute of speech on a loaded Ryzen 7 7700 with an
+RTX 3080 Ti, 130 s of speech at real pace: 12–14 s on the processor (4 threads), 7 s with the
+card (16–17 s without the blocking wait). The engine holds about 1.4 GB of the card's memory.
 
 ## Second pass
 
@@ -235,7 +263,7 @@ the window is opened or focused. `config.env` is never written; of it, only `KWI
 | `model_family` | `"gigaam-v4-rnnt"` | |
 | `ort_library` | `~/.local/share/kwispr-live/lib/libonnxruntime.so` | |
 | `threads` | `4` | 1..8, for the main network. |
-| `device` | `"cpu"` | `"cuda"` needs a `--features cuda` build and a CUDA ONNX Runtime; untested here. |
+| `device` | `"cpu"` | Unused, kept so that older files load; `compute` decides. |
 | `gpu_id` | `""` | PCI device id for drawing the overlay, such as `"0x2208"`. |
 
 ## Behaviour worth knowing

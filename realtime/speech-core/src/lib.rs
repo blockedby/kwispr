@@ -95,6 +95,10 @@ pub trait StreamingSession: Send {
     fn live(&self) -> bool {
         true
     }
+    /// Why the model is not on the device it was asked for, in the user's words.
+    fn note(&self) -> Option<&str> {
+        None
+    }
     /// The compute device of the model, when the session can tell.
     fn device(&self) -> Option<&device::Info> {
         None

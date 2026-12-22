@@ -38,6 +38,8 @@ ORT_DYLIB_PATH=/path/libonnxruntime.so transcribe --model MODEL_DIR --threads 4 
 It prints captions and a JSON line with load, per-push and `finish` timings.
 The CUDA device also needs a CUDA build of ONNX Runtime, the CUDA 13 libraries and cuDNN 9
 on `LD_LIBRARY_PATH`. The `int8` main graph is meant for CPU; use the FP32 graph on a GPU.
+`kwispr-engine` is built with `cuda` too and runs GigaAM-v4 on a card for the app
+(`remote::RemoteSession::load_gigaam`).
 
 `examples/parity.rs` dumps token ids, emission frames and the caption sequence as JSON lines
 for comparison against the Java engine.
