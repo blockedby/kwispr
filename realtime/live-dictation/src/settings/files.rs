@@ -1139,7 +1139,7 @@ impl Settings {
                         let mut answers = div().flex().gap(px(2.));
                         for (id_part, label, accept) in [("yes", "Да", true), ("no", "Нет", false)]
                         {
-                            answers = answers.child(self.button(
+                            let answer = self.button(
                                 format!("speaker-{id_part}-{speaker}"),
                                 label,
                                 Look::Quiet,
@@ -1148,7 +1148,9 @@ impl Settings {
                                 move |this, _, _| {
                                     this.file(FileAction::Suggestion(id, speaker, accept))
                                 },
-                            ));
+                            );
+                            // As high as the name, so that the paragraphs keep their distance.
+                            answers = answers.child(answer.h(px(22.)));
                         }
                         Some((muted(colors, format!("Похоже, это {name}")), Some(answers)))
                     } else {
