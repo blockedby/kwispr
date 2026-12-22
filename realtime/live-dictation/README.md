@@ -315,13 +315,14 @@ into text. It is a client of the running app over a private socket,
 must be on. The URL switch and port do not matter to it. It needs no display, loads no model,
 logs nothing and never starts the app or touches the microphone.
 
-Under it the page lists Claude Code and Codex, if installed, with «Подключить» and
-«Отключить». They are changed through their own command lines at user scope; an entry named
-`kwispr` that runs something else is replaced only after a confirmation. Sessions already open
-need a restart. The states are asked for when the page opens.
+The MCP card has a tab for Claude Code, Codex and any other program. For the first two, if
+installed, «Подключить» and «Отключить» change them through their own command lines at user
+scope; an entry named `kwispr` that runs something else is replaced only after a confirmation.
+Sessions already open need a restart. The states are asked for when the page opens.
 
-Under «Настроить вручную» the page shows, with copy buttons, the commands for Claude Code and
-Codex and the JSON for other clients, all with the real path of the running program.
+Each tab also shows what to paste, and a click on the block copies it: a terminal command,
+with the path from `~` when the program is under the home directory, or the JSON with the full
+path. The addresses and the key of the local URL are copied the same way.
 
 Claude Code:
 

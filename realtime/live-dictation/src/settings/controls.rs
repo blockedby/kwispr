@@ -140,13 +140,32 @@ impl Settings {
         colors: Palette,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let (mut left, mut at, mut width) = (0., 0., 0.);
-        for segment in &segments {
-            if segment.selected {
-                (at, width) = (left, segment.width);
-            }
-            left += segment.width;
-        }
+        let selected = segments.iter().position(|s| s.selected);
+        let labels = segments.iter().map(|s| (s.label, s.width, false)).collect();
+        let changes: Vec<_> = segments.into_iter().map(|s| s.change).collect();
+        self.segmented(
+            id,
+            selected.unwrap_or(usize::MAX),
+            labels,
+            colors,
+            cx,
+            move |this, index, _| this.send(Event::Change(changes[index].clone())),
+        )
+    }
+
+    /// The pill itself: labels with their widths and whether each carries a dot.
+    pub(super) fn segmented(
+        &mut self,
+        id: &'static str,
+        selected: usize,
+        segments: Vec<(&'static str, f32, bool)>,
+        colors: Palette,
+        cx: &mut Context<Self>,
+        click: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+    ) -> gpui::Div {
+        let click = Rc::new(click);
+        let at: f32 = segments.iter().take(selected).map(|s| s.1).sum();
+        let (at, width) = segments.get(selected).map_or((0., 0.), |s| (at, s.1));
         let at = self.tween(format!("{id}-at"), at);
         let width = self.tween(format!("{id}-width"), width);
         let mut bar = div()
@@ -166,31 +185,37 @@ impl Settings {
                     .rounded(px(10.))
                     .bg(colors.coral),
             );
-        for (index, segment) in segments.into_iter().enumerate() {
-            let change = segment.change;
+        for (index, (label, width, dot)) in segments.into_iter().enumerate() {
+            let chosen = index == selected;
+            let click = click.clone();
             let button = self
-                .pressable(format!("{id}-{index}"), colors, cx, move |this, _, _| {
-                    this.send(Event::Change(change.clone()))
+                .pressable(format!("{id}-{index}"), colors, cx, move |this, _, cx| {
+                    click(this, index, cx)
                 })
                 .relative()
-                .w(px(segment.width))
+                .w(px(width))
                 .h(px(32.))
                 .flex()
                 .items_center()
                 .justify_center()
+                .gap(px(6.))
                 .whitespace_nowrap()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if segment.selected {
-                    colors.on_coral
-                } else {
-                    colors.text
-                })
+                .text_color(if chosen { colors.on_coral } else { colors.text })
                 // On the coral highlight the coral ring would vanish.
-                .when(segment.selected, |b| {
+                .when(chosen, |b| {
                     b.focus_visible(move |style| style.border_color(colors.text))
                 })
-                .child(segment.label);
+                .child(label)
+                .when(dot, |b| {
+                    let color = if chosen {
+                        colors.on_coral
+                    } else {
+                        colors.coral
+                    };
+                    b.child(div().size(px(6.)).rounded(px(3.)).bg(color))
+                });
             bar = bar.child(button);
         }
         bar
