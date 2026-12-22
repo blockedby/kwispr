@@ -101,6 +101,28 @@
    ]
   },
   {
+   "id": "gigaam-v4-e2e-rnnt",
+   "name": "GigaAM-v4 полная",
+   "group": "main",
+   "live": false,
+   "kind": "gguf",
+   "description": "Распознаёт всю запись после отпускания клавиши. На Golos 8,3 % ошибок против 11,3 у GigaAM-v4 с живым текстом.",
+   "languages": "русский и английский",
+   "language": "ru",
+   "memory_mib": 1200,
+   "revision": "442d9ac7b0e71f6db48ad8021600a51bf48509c8",
+   "urls": [
+    "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+     "size": 255076352,
+     "sha256": "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29"
+    }
+   ]
+  },
+  {
    "id": "whisper-large-v3-turbo",
    "name": "Whisper large-v3-turbo",
    "group": "main",
@@ -172,7 +194,7 @@
   {
    "id": "gigaam-v3-e2e-ctc",
    "name": "GigaAM-v3 e2e",
-   "group": "main",
+   "group": "more",
    "live": false,
    "kind": "gguf",
    "description": "Русская модель, сразу расставляет пунктуацию и заглавные.",

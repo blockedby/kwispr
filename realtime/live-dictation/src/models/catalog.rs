@@ -1,6 +1,7 @@
 //! The models this app offers: `catalog.json`, pinned by revision and SHA-256. It is built from
-//! `models/local-stt-catalog.json` (the models that know Russian) plus our GigaAM-v4, which
-//! lives inside the public ParaSlov APK and is taken from it by byte ranges.
+//! `models/local-stt-catalog.json` (the models that know Russian) plus two of our own: the live
+//! GigaAM-v4, which lives inside the public ParaSlov APK and is taken from it by byte ranges,
+//! and the full GigaAM-v4, which the older engine of the shared catalogue cannot run.
 
 use std::path::Path;
 
@@ -132,8 +133,11 @@ impl Catalog {
 mod tests {
     use super::*;
 
-    /// The GGUF entries are those of the shared catalogue: same revision, file and checksum,
-    /// so that either program sees what the other installed.
+    /// The full GigaAM-v4: only this engine runs it, so the shared catalogue does not have it.
+    const OWN: &str = "gigaam-v4-e2e-rnnt";
+
+    /// The other GGUF entries are those of the shared catalogue: same revision, file and
+    /// checksum, so that either program sees what the other installed.
     #[test]
     fn matches_the_shared_catalogue() {
         let shared: serde_json::Value =
@@ -144,7 +148,10 @@ mod tests {
         let russian = shared
             .iter()
             .filter(|m| m["languages"].as_array().unwrap().iter().any(|l| l == "ru"));
-        let gguf = ours.models.iter().filter(|m| m.kind == Kind::Gguf);
+        let gguf = ours
+            .models
+            .iter()
+            .filter(|m| m.kind == Kind::Gguf && m.id != OWN);
         assert_eq!(russian.count(), gguf.clone().count());
         for model in gguf {
             let theirs = shared.iter().find(|m| m["slug"] == *model.id).unwrap();
@@ -162,5 +169,25 @@ mod tests {
             assert_eq!(file["size_bytes"], part.size);
         }
         assert_eq!(ours.models[0].id, DEFAULT);
+    }
+
+    #[test]
+    fn full_gigaam_v4_is_offered_beside_the_live_one() {
+        let ours = Catalog::bundled();
+        let full = ours.get(OWN).unwrap();
+        assert!(!full.live && full.group == Group::Main);
+        assert_ne!(full.name, ours.get(DEFAULT).unwrap().name);
+        assert_eq!(full.revision, "442d9ac7b0e71f6db48ad8021600a51bf48509c8");
+        assert!(full.urls.iter().all(|url| url.contains(&full.revision)));
+        let [part] = full.parts.as_slice() else {
+            panic!("one file")
+        };
+        assert_eq!(part.name, "gigaam-v4-e2e-rnnt-Q8_0.gguf");
+        assert_eq!(part.size, 255_076_352);
+        assert_eq!(
+            part.sha256,
+            "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29"
+        );
+        assert_eq!(ours.get("gigaam-v3-e2e-ctc").unwrap().group, Group::More);
     }
 }
