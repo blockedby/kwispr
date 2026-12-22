@@ -29,6 +29,14 @@ Settings are stored in `~/.config/kwispr/config.env`. To run directly from the r
 
 Releases also ship system-wide Arch Linux (`.pkg.tar.zst`) and Debian 13 (`.deb`) packages; see [releases and packages](docs/releases.md#what-the-packages-install) for the per-user steps after a package install.
 
+## Live dictation (Kwispr Live)
+
+**Kwispr Live** is a separate app for KDE Plasma 6.4 or newer on Wayland. Hold a key and the text appears in a corner of the screen while you speak; release it and the text is pasted. Everything is recognized on your computer. The default model, GigaAM-v4, is for Russian; other models are downloaded in the settings window. The window is in Russian.
+
+It can also give local speech recognition to other programs, through an OpenAI-compatible URL, and to AI agents, through MCP. Both are off until you switch them on.
+
+It is part of the Arch package: start **Kwispr Live** from the menu. Debian 13 has an older Plasma and cannot run it. To build it from a checkout, run `realtime/scripts/setup-dev.sh`. See [its documentation](realtime/live-dictation/README.md).
+
 ## Local transcription
 
 For private offline dictation, install the local runtime and a model from the built-in verified catalog:
