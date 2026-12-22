@@ -4,7 +4,11 @@ use std::path::{Path, PathBuf};
 
 use super::controls::Segment;
 use super::*;
-use crate::http;
+
+use crate::{
+    clients::{self, Client, Status},
+    http,
+};
 use gpui::{ClipboardItem, Focusable as _};
 
 /// The port a user may type.
@@ -59,7 +63,104 @@ fn note(color: gpui::Rgba, text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
+/// The AI clients of this computer, as the page knows them.
+#[derive(Default)]
+pub(super) struct Clients {
+    /// `None` until they have been asked.
+    entries: Option<Vec<clients::Entry>>,
+    /// Calls under way, and whether each one connects.
+    busy: Vec<(Client, bool)>,
+    failed: Vec<(Client, clients::Error)>,
+    /// The client whose foreign entry waits for a yes.
+    pub(super) confirm: Option<Client>,
+    /// One was connected since the page was opened.
+    added: bool,
+    /// Grows with every question, so that a late answer is dropped.
+    asked: u64,
+}
+
+impl Clients {
+    fn busy(&self, client: Client) -> Option<bool> {
+        (self.busy.iter())
+            .find(|(c, _)| *c == client)
+            .map(|(_, connecting)| *connecting)
+    }
+}
+
+fn client_button(kind: &str, client: Client) -> String {
+    let index = Client::ALL.iter().position(|c| *c == client).unwrap_or(0);
+    format!("client-{kind}-{index}")
+}
+
 impl Settings {
+    /// Asks every client for its state. Not on a timer: the question starts our server.
+    fn ask_clients(&mut self, cx: &mut Context<Self>) {
+        self.clients.asked += 1;
+        let asked = self.clients.asked;
+        let answer = clients::list(program());
+        cx.spawn(async move |this, cx| {
+            let Ok(entries) = answer.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.clients.asked == asked {
+                    this.clients.entries = Some(entries);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Connects or disconnects; `replace` only after the user's yes.
+    fn change_client(
+        &mut self,
+        client: Client,
+        connecting: bool,
+        replace: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.clients.busy(client).is_some() {
+            return;
+        }
+        self.clients.busy.push((client, connecting));
+        self.clients.failed.retain(|(c, _)| *c != client);
+        let answer = if connecting {
+            clients::connect(client, program(), replace)
+        } else {
+            clients::disconnect(client, program())
+        };
+        cx.spawn(async move |this, cx| {
+            let result = answer.await.unwrap_or(Err(clients::Error::Failed));
+            let Ok(list) = this.update(cx, |this, _| {
+                match result {
+                    Ok(()) => this.clients.added |= connecting,
+                    Err(error) => this.clients.failed.push((client, error)),
+                }
+                this.clients.asked += 1;
+                clients::list(program())
+            }) else {
+                return;
+            };
+            // Busy until the new state is known.
+            let entries = list.await;
+            let _ = this.update(cx, |this, cx| {
+                this.clients.busy.retain(|(c, _)| *c != client);
+                if let Ok(entries) = entries {
+                    this.clients.entries = Some(entries);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn keep_client(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(client) = self.clients.confirm.take() {
+            let handle = self.handle(&client_button("act", client).into(), cx);
+            window.focus(&handle, cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn port_focused(&self, window: &Window, cx: &App) -> bool {
         self.port.focus_handle(cx).is_focused(window)
     }
@@ -70,6 +171,10 @@ impl Settings {
         self.port.update(cx, |field, cx| field.set_text(&port, cx));
         self.port_problem = None;
         self.copied = None;
+        self.clients.confirm = None;
+        self.clients.added = false;
+        self.clients.failed.clear();
+        self.ask_clients(cx);
     }
 
     pub(super) fn apply_port(&mut self, cx: &mut Context<Self>) {
@@ -90,6 +195,7 @@ impl Settings {
             _ if self.port_focused(window, cx) => 0,
             Some(id) if id.starts_with("lan-") => lan,
             Some(id) if id.starts_with("mcp-") || *id == "access-mcp" => 1 + lan,
+            Some(id) if id.starts_with("client-") => 2 + lan,
             Some(_) => 0,
             None => return,
         };
@@ -444,9 +550,177 @@ impl Settings {
             ))
     }
 
-    /// The list of clients with «Подключить» buttons goes here, under the MCP section.
-    fn clients_section(&mut self, _: Palette, _: &mut Context<Self>) -> Option<gpui::Div> {
-        None
+    /// One installed client: its name, what it has under our name and what can be done.
+    fn client_row(
+        &mut self,
+        entry: &clients::Entry,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let client = entry.client;
+        let busy = self.clients.busy(client);
+        let failed = (self.clients.failed.iter())
+            .find(|(c, _)| *c == client)
+            .map(|(_, error)| *error);
+        let confirming = self.clients.confirm == Some(client) && busy.is_none();
+        let (state, bad) = match (&entry.status, busy) {
+            (_, Some(true)) => ("Подключаю…".to_string(), false),
+            (_, Some(false)) => ("Отключаю…".to_string(), false),
+            (Ok(Status::Connected), _) => ("Подключён".to_string(), false),
+            (Ok(Status::Other { command }), _) => {
+                let what = match command {
+                    Some(command) => format!(": {command}"),
+                    None => String::new(),
+                };
+                (format!("kwispr уже настроен на другое{what}"), true)
+            }
+            (Ok(_), _) => ("Не подключён".to_string(), false),
+            (Err(error), _) => (error.to_string(), true),
+        };
+        let mut row = div().flex().items_center().gap(px(8.)).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().font_weight(FontWeight::MEDIUM).child(client.name()))
+                .child(note(
+                    if bad {
+                        colors.accent_text
+                    } else {
+                        colors.muted
+                    },
+                    state,
+                ))
+                // A failed call, unless the state line already says the same.
+                .children(
+                    failed
+                        .filter(|error| entry.status != Err(*error) && busy.is_none())
+                        .map(|error| note(colors.accent_text, error.to_string())),
+                ),
+        );
+        if !confirming {
+            let label = match (&entry.status, busy) {
+                (_, Some(_)) => "Подождите…",
+                (Ok(Status::Connected), _) => "Отключить",
+                (Ok(Status::Other { .. }), _) => "Заменить",
+                (Ok(_), _) => "Подключить",
+                (Err(_), _) => "Повторить",
+            };
+            let status = entry.status.clone();
+            let button = self.button(
+                client_button("act", client),
+                label,
+                Look::Plain,
+                colors,
+                cx,
+                move |this, window, cx| match &status {
+                    _ if this.clients.busy(client).is_some() => {}
+                    Ok(Status::Connected) => this.change_client(client, false, false, cx),
+                    Ok(Status::Other { .. }) => {
+                        this.clients.confirm = Some(client);
+                        let keep = client_button("keep", client).into();
+                        let handle = this.handle(&keep, cx);
+                        window.focus(&handle, cx);
+                    }
+                    Ok(_) => this.change_client(client, true, false, cx),
+                    Err(_) => this.ask_clients(cx),
+                },
+            );
+            return row.child(button);
+        }
+        let keep = self.button(
+            client_button("keep", client),
+            "Оставить",
+            Look::Plain,
+            colors,
+            cx,
+            |this, window, cx| this.keep_client(window, cx),
+        );
+        let replace = self.button(
+            client_button("replace", client),
+            "Да, заменить",
+            Look::Primary,
+            colors,
+            cx,
+            move |this, window, cx| {
+                this.keep_client(window, cx);
+                this.change_client(client, true, true, cx);
+            },
+        );
+        row = row.child(keep).child(replace);
+        div().flex().flex_col().gap(px(6.)).child(row).child(note(
+            colors.text,
+            format!(
+                "Заменить настройку kwispr в {}? Прежняя пропадёт.",
+                client.name()
+            ),
+        ))
+    }
+
+    /// The installed clients with their buttons; nothing when there is none.
+    fn clients_section(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let installed: Vec<_> = (self.clients.entries.iter().flatten())
+            .filter(|entry| entry.status != Ok(Status::Missing))
+            .cloned()
+            .collect();
+        if installed.is_empty() {
+            return None;
+        }
+        let connected = installed.iter().any(|e| e.status == Ok(Status::Connected));
+        let mut card = div()
+            .mx(px(SIDE))
+            .mb(px(GAP))
+            .p(px(CARD_PADDING))
+            .rounded(px(14.))
+            .bg(colors.surface)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .line_height(px(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Подключить нейронку"),
+            );
+        // A connected server answers nothing while the switch is off.
+        if !self.state.config.mcp {
+            let on = self.button(
+                "client-mcp-on".into(),
+                "Включить MCP",
+                Look::Plain,
+                colors,
+                cx,
+                |this, _, _| this.send(Event::Change(Change::Mcp(true))),
+            );
+            let color = if connected {
+                colors.accent_text
+            } else {
+                colors.muted
+            };
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(note(
+                        color,
+                        "MCP выключен: подключённая нейронка не получит ответа.",
+                    )))
+                    .child(on),
+            );
+        }
+        for entry in &installed {
+            card = card.child(self.client_row(entry, colors, cx));
+        }
+        if self.clients.added {
+            card = card.child(note(
+                colors.muted,
+                "Уже открытые сессии увидят сервер после перезапуска.",
+            ));
+        }
+        Some(card)
     }
 
     pub(super) fn access_page(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {

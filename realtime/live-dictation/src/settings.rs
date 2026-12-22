@@ -170,6 +170,7 @@ pub struct Settings {
     /// The port of the local URL, as it is being typed.
     port: Entity<Field>,
     port_problem: Option<&'static str>,
+    clients: access::Clients,
     /// The copy button pressed last.
     copied: Option<SharedString>,
     /// The word whose removal waits for a yes.
@@ -276,6 +277,7 @@ impl Settings {
             access_scroll: ScrollHandle::new(),
             port,
             port_problem: None,
+            clients: Default::default(),
             copied: None,
             removing: None,
             vocabulary,
@@ -620,6 +622,8 @@ impl Settings {
                     self.stop_removing(window, cx);
                 } else if self.deleting.is_some() {
                     self.stop_deleting(window, cx);
+                } else if self.clients.confirm.is_some() {
+                    self.keep_client(window, cx);
                 } else if self.page {
                     self.show_page(None, window, cx);
                 } else if !self.close_menu(window, cx) {

@@ -677,7 +677,8 @@ impl Settings {
                 .flex()
                 .flex_col()
                 .gap(px(GAP))
-                .child(top.h(px(TOP_CARD)))
+                // A long error makes the card taller rather than spill out of it.
+                .child(top.min_h(px(TOP_CARD)))
                 .child(bottom.flex_1())
         };
         div()

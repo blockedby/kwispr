@@ -269,7 +269,13 @@ into text. It is a client of the running app over a private socket,
 must be on. The URL switch and port do not matter to it. It needs no display, loads no model,
 logs nothing and never starts the app or touches the microphone.
 
-The page copies both of the following with the real path of the running program.
+Under it the page lists Claude Code and Codex, if installed, with «Подключить» and
+«Отключить». They are changed through their own command lines at user scope; an entry named
+`kwispr` that runs something else is replaced only after a confirmation. Sessions already open
+need a restart. The states are asked for when the page opens.
+
+For other clients the page copies both of the following with the real path of the running
+program.
 
 Claude Code:
 
