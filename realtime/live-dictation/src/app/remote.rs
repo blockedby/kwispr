@@ -7,24 +7,13 @@ use std::{
 };
 
 use super::*;
-use crate::remote::{self, ID, Remote};
-
-/// The request under way.
-pub(super) struct Pending {
-    id: u64,
-    cancelled: Arc<AtomicBool>,
-    /// The local recognizer's text of the same recording, cleaned.
-    local: String,
-    audio: Arc<Vec<f32>>,
-}
+use crate::remote::{self, ID, Remote, flow::Requests};
 
 #[derive(Default)]
 pub(super) struct State {
     /// Set while the API is in use: whether the local model was loaded as a fallback.
     pub on: Option<bool>,
-    pending: Option<Pending>,
-    /// A recording that has no text yet, for «Повторить»; in memory only.
-    pub failed: Option<Arc<Vec<f32>>>,
+    pub requests: Requests,
     /// Said once the text is pasted.
     pub aside: Option<String>,
     /// Kwispr has settings to take over, and whether its server is on this computer.
@@ -79,6 +68,10 @@ impl Dictation {
             return;
         }
         self.remote.on = on;
+        // A model the user has just chosen is on its way already.
+        if on.is_none() && self.picked.is_some() {
+            return;
+        }
         let id = if on.is_some() {
             local_id(&self.library, &self.options.active)
         } else {
@@ -110,10 +103,8 @@ impl Dictation {
         if self.options.wanted.remote.enabled {
             let mut remote = self.options.wanted.remote.clone();
             remote.enabled = false;
+            // A dictation under way keeps the settings it began with.
             self.set_remote(remote);
-            // The choice of a model that follows does its own loading.
-            self.remote.on = None;
-            self.options.active.remote.enabled = false;
         }
     }
 
@@ -173,17 +164,12 @@ impl Dictation {
             let view = View::text(&shown, shown.clone(), Status::Finishing);
             self.show(view, cx);
         }
-        self.request(id, local, Arc::new(audio));
+        let audio = Arc::new(audio);
+        let cancelled = self.remote.requests.start(id, local.clone(), audio.clone());
+        self.request(id, &local, audio, cancelled);
     }
 
-    fn request(&mut self, id: u64, local: String, audio: Arc<Vec<f32>>) {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        self.remote.pending = Some(Pending {
-            id,
-            cancelled: cancelled.clone(),
-            local: local.clone(),
-            audio: audio.clone(),
-        });
+    fn request(&mut self, id: u64, local: &str, audio: Arc<Vec<f32>>, cancelled: Arc<AtomicBool>) {
         let settings = self.options.active.remote.clone();
         let deadline =
             (!local.trim().is_empty()).then(|| Instant::now() + remote::patience(audio.len()));
@@ -211,36 +197,20 @@ impl Dictation {
         if !self.machine.finalizing(id) {
             return;
         }
-        let Some(pending) = self.remote.pending.take_if(|p| p.id == id) else {
+        let fallback = self.options.active.remote.fallback;
+        let no_model = self.model.as_deref() == Some(ID);
+        let result = result.map(|text| self.vocabulary.apply(&text));
+        let Some(outcome) = self.remote.requests.answer(id, result, fallback, no_model) else {
             return;
         };
-        match result {
-            Ok(text) => {
-                self.remote.failed = None;
-                let text = self.vocabulary.apply(&text);
-                self.input(Input::Transcribed { id, text }, cx);
-            }
-            Err(error) => {
-                self.remote.failed = Some(pending.audio);
-                let again = "Запись можно повторить из трея.";
-                let fallback = !pending.local.trim().is_empty();
-                if fallback {
-                    log::warn!("pasting the local text: {error}");
-                    self.remote.aside = Some(format!("Вставлено без API: {error}. {again}"));
-                }
-                let text = pending.local;
-                self.input(Input::Transcribed { id, text }, cx);
-                if !fallback {
-                    let why = if !self.options.active.remote.fallback {
-                        ""
-                    } else if self.model.as_deref() == Some(ID) {
-                        " Локальной модели нет."
-                    } else {
-                        " Локально ничего не распознано."
-                    };
-                    self.error(format!("API: {error}.{why} {again}"), cx);
-                }
-            }
+        if let Some(aside) = &outcome.aside {
+            log::warn!("pasting the local text: {aside}");
+        }
+        self.remote.aside = outcome.aside;
+        let text = outcome.text;
+        self.input(Input::Transcribed { id, text }, cx);
+        if let Some(error) = outcome.error {
+            self.error(error, cx);
         }
     }
 
@@ -248,23 +218,22 @@ impl Dictation {
         if !self.options.active.remote.enabled {
             return;
         }
-        let Some(audio) = self.remote.failed.clone() else {
+        if !self.remote.requests.can_retry() {
+            return;
+        }
+        let Some(id) = self.machine.retry() else {
             return;
         };
-        let Some(id) = self.machine.retry() else {
+        let Some((audio, cancelled)) = self.remote.requests.retry(id) else {
             return;
         };
         self.failing = false;
         self.text = Text::default();
         self.show(View::text("", String::new(), Status::Finishing), cx);
-        self.request(id, String::new(), audio);
+        self.request(id, "", audio, cancelled);
     }
 
     pub(super) fn drop_request(&mut self, id: u64) {
-        if let Some(pending) = self.remote.pending.take_if(|p| p.id == id) {
-            pending
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
+        self.remote.requests.cancel(id);
     }
 }

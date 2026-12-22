@@ -72,7 +72,7 @@ image ID) stays in the workflow run artifacts for 7 days.
 ## What the packages install
 
 Both packages install system-wide under `/usr` (the Arch package also has
-[live dictation](#live-dictation-arch-package-only)):
+[live dictation](#live-dictation-arch-package)):
 
 | Path | Purpose |
 |---|---|
@@ -94,7 +94,7 @@ PipeWire's Pulse server and `ydotool` (auto-paste) are optional/recommended.
 No models are bundled; each user downloads them into
 `~/.local/share/kwispr/models`.
 
-### Live dictation (Arch package only)
+### Live dictation (Arch package)
 
 [`kwispr-live`](../realtime/live-dictation/README.md), built from `realtime/` by
 [`packaging/arch/live.sh`](../packaging/arch/live.sh):
@@ -132,7 +132,40 @@ Models, settings (`~/.config/kwispr/live.toml`) and the optional NVIDIA
 component (`~/.local/share/kwispr-live/cuda`) stay in the user's directories and
 survive removing the package.
 
-#### Moving from a `setup-dev.sh` install
+#### Source installs
+
+`install.sh`, and therefore `kwispr update` of a source install, installs Live
+into `PREFIX/share/kwispr-live`, the layout and the code of
+`realtime/scripts/setup-dev.sh` ([`live-lib.sh`](../realtime/scripts/live-lib.sh)).
+With the default prefix that is the `setup-dev.sh` directory, so such a copy is
+replaced: programs are renamed into place and a running app is left alone until
+it is restarted. Models, `cuda/`, `verified.json`, `live.toml` and autostart
+stay. `--uninstall` removes the programs only.
+
+Without `--with-live` or `--without-live` each run decides from what is
+installed, without needing a session: x86_64, KWin 6.4 or newer, and either a
+copy already there, or a Plasma Wayland session file and no sign of an X11 or
+non-KDE session. `--with-live` skips the session checks, not the KWin one.
+The build uses the install's backend (Podman, native Arch with temporary
+dependencies, or an existing build); missing Arch packages need
+`--allow-package-install`, as for the rest. ONNX Runtime is downloaded and
+checked against the pinned SHA-256. A failure leaves the rest installed and
+the old copy of Live in place, and the next update tries again.
+
+This matters for the update from 1.1.x: the installed updater passes only the
+options it knows, so the new `install.sh` has to decide by itself.
+
+`install.json` records `options.with_live` (`true` once asked for or installed,
+`false` for `--without-live`, absent while the computer cannot run it) and:
+
+```json
+"live": {"status": "installed", "covered": true, "path": "PREFIX/share/kwispr-live", "version": "1.2.0"}
+```
+
+`status` is `installed`, `failed` or `skipped`; `covered` is false when
+skipped; `version` is that of the programs this installer last put there.
+
+#### Moving from a `setup-dev.sh` install to the package
 
 A per-user install in `~/.local/share/kwispr-live` uses the same model and
 settings paths as the package, so nothing has to be downloaded again. While both
@@ -171,7 +204,7 @@ per-user steps `install.sh` performs are left to the user and the app:
 | Tray autostart | Start **KDE Whisper** from the app menu; enable login start in *System Settings → Autostart* or `cp /usr/share/applications/org.kwispr.KdeWhisper.desktop ~/.config/autostart/`. Nothing is autostarted system-wide. |
 | Local STT unit | Shipped in `/usr/lib/systemd/user`; opt in with `systemctl --user enable --now kwispr-local-stt.service`. Defaults to `127.0.0.1:19650`; choose the local backend and a model in Settings, or `kwispr models download <slug>`. |
 | Global shortcut | Registered by the tray through KGlobalAccel once it runs (or bind `kwispr toggle`). |
-| Live dictation | See [above](#live-dictation-arch-package-only). |
+| Live dictation | See [above](#live-dictation-arch-package). |
 | `ydotool`/uinput setup | Still via `./setup.sh` from a checkout, or your distribution's ydotool package. |
 
 Settings, models and the recording cache are per-user and are not removed

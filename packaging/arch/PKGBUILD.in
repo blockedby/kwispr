@@ -4,7 +4,7 @@
 pkgname=kwispr
 pkgver=@PKGVER@
 pkgrel=1
-# ONNX Runtime CPU library for kwispr-live; the same pin as realtime/scripts/setup-dev.sh.
+# ONNX Runtime CPU library for kwispr-live; the same pin as realtime/scripts/live-lib.sh.
 _ort=onnxruntime-linux-x64-1.32.0
 pkgdesc='Voice dictation for Linux, Wayland and KDE with tray, live dictation and local speech-to-text'
 arch=('x86_64')

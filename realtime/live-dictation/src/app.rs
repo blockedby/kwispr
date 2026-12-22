@@ -544,7 +544,7 @@ impl Dictation {
             } else {
                 self.loading.clone().or_else(|| self.model.clone())
             },
-            retry: wanted.remote.enabled && self.remote.failed.is_some(),
+            retry: wanted.remote.enabled && self.remote.requests.can_retry(),
         }
     }
 
