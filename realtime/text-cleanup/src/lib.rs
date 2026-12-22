@@ -17,9 +17,11 @@
 
 mod fillers;
 mod profanity;
+mod terms;
 mod text;
 
 pub use profanity::is_profane;
+pub use terms::{Terms, UserTerm};
 
 /// What to do with an obscene word.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
