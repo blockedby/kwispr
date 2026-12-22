@@ -66,6 +66,13 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+pub fn config_home() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"))
+}
+
 fn runtime_dir() -> PathBuf {
     home().join(".local/share/kwispr-live")
 }
@@ -114,19 +121,14 @@ impl Config {
 
     /// A missing file means all defaults.
     pub fn load(path: &Path) -> Result<Self, String> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        }
+        read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| Self::parse(&text))
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     pub fn default_path() -> PathBuf {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home().join(".config"))
-            .join("kwispr/live.toml")
+        config_home().join("kwispr/live.toml")
     }
 
     pub fn print(&self) -> String {
@@ -145,28 +147,101 @@ impl Config {
     }
 }
 
-/// Writes the two tray switches, keeping the rest of the file and its comments.
-pub fn persist_switches(path: &Path, fillers: bool, profanity: Profanity) -> Result<(), String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.to_string()),
+/// Writes the keys of the settings window in which `new` differs from `old`,
+/// keeping the rest of the file and its comments. A file that cannot be read
+/// as a config is left alone.
+pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
+    use toml_edit::{Item, value};
+
+    let mut changes: Vec<(&str, Item)> = Vec::new();
+    let mut change = |key, differs: bool, item: Item| {
+        if differs {
+            changes.push((key, item));
+        }
     };
-    let mut document: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
-    document["fillers"] = toml_edit::value(fillers);
-    document["profanity"] = toml_edit::value(match profanity {
-        Profanity::Off => "off",
-        Profanity::Remove => "remove",
-        Profanity::Mask => "mask",
-    });
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    change(
+        "hotkey",
+        old.hotkey != new.hotkey,
+        value(new.hotkey.as_str()),
+    );
+    change("mode", old.mode != new.mode, value(serialized(&new.mode)));
+    change(
+        "audio_device",
+        old.audio_device != new.audio_device,
+        value(new.audio_device.as_str()),
+    );
+    change(
+        "paste",
+        old.paste != new.paste,
+        value(serialized(&new.paste)),
+    );
+    change(
+        "stop_delay_ms",
+        old.stop_delay_ms != new.stop_delay_ms,
+        value(new.stop_delay_ms as i64),
+    );
+    change("fillers", old.fillers != new.fillers, value(new.fillers));
+    change(
+        "profanity",
+        old.profanity != new.profanity,
+        value(serialized(&new.profanity)),
+    );
+    if changes.is_empty() {
+        return Ok(());
     }
-    let temporary = path.with_extension("toml.tmp");
-    std::fs::write(&temporary, document.to_string()).map_err(|e| e.to_string())?;
+
+    let text = read(path).map_err(|e| e.to_string())?;
+    Config::parse(&text)?;
+    let mut document: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    for (key, mut item) in changes {
+        // The comment after a value belongs to its decoration.
+        if let (Some(old), Some(new)) = (
+            document.get(key).and_then(Item::as_value),
+            item.as_value_mut(),
+        ) {
+            *new.decor_mut() = old.decor().clone();
+        }
+        document[key] = item;
+    }
     // A symlinked config stays a symlink.
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let temporary = target.with_extension("toml.tmp");
+    std::fs::write(&temporary, document.to_string()).map_err(|e| e.to_string())?;
     std::fs::rename(&temporary, target).map_err(|e| e.to_string())
+}
+
+/// The spelling an enum has in the file.
+fn serialized<T: Serialize>(value: &T) -> String {
+    match toml::Value::try_from(value) {
+        Ok(toml::Value::String(text)) => text,
+        other => unreachable!("a unit enum serializes to a string: {other:?}"),
+    }
+}
+
+/// An absent file reads as an empty one.
+fn read(path: &Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        other => other,
+    }
+}
+
+/// What "Открыть файл настроек" creates when there is no file yet.
+pub fn create_if_missing(path: &Path) -> std::io::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(
+        path,
+        "# Настройки Kwispr Live. Все ключи необязательны; их список и значения:\n\
+         # kwispr-live --print-config\n",
+    )
 }
 
 #[cfg(test)]
@@ -220,17 +295,61 @@ mod tests {
     }
 
     #[test]
-    fn switches_are_saved_without_losing_the_file() {
-        let path = temporary("switches");
-        std::fs::write(&path, "# mine\nhotkey = \"F8\" # keep\n").unwrap();
-        persist_switches(&path, false, Profanity::Remove).unwrap();
+    fn changes_are_saved_without_losing_the_file() {
+        let path = temporary("changes");
+        std::fs::write(&path, "# mine\nhotkey = \"F8\" # keep\nthreads = 2\n").unwrap();
+        let old = Config::load(&path).unwrap();
+        let new = Config {
+            hotkey: "Ctrl+F19".into(),
+            mode: Mode::Toggle,
+            audio_device: "a \"b\"".into(),
+            paste: PasteMethod::CtrlShiftV,
+            stop_delay_ms: 450,
+            fillers: false,
+            profanity: Profanity::Remove,
+            ..old.clone()
+        };
+        persist(&path, &old, &new).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# mine") && text.contains("# keep"), "{text}");
-        let c = Config::load(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), new);
+        // Only what changed is written.
+        std::fs::write(&path, "threads = 3\n").unwrap();
+        let fillers = Config {
+            fillers: true,
+            ..new.clone()
+        };
+        persist(&path, &new, &fillers).unwrap();
         assert_eq!(
-            (c.hotkey.as_str(), c.fillers, c.profanity),
-            ("F8", false, Profanity::Remove)
+            std::fs::read_to_string(&path).unwrap(),
+            "threads = 3\nfillers = true\n"
         );
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_broken_file_is_not_overwritten() {
+        for broken in ["hotkey = \"F8", "typo = 1\n", "threads = 90\n"] {
+            let path = temporary("broken");
+            std::fs::write(&path, broken).unwrap();
+            let old = Config::default();
+            let new = Config {
+                fillers: false,
+                ..old.clone()
+            };
+            assert!(persist(&path, &old, &new).is_err(), "{broken}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_save_that_fails_is_reported() {
+        let old = Config::default();
+        let new = Config {
+            fillers: false,
+            ..old.clone()
+        };
+        assert!(persist(Path::new("/proc/kwispr/live.toml"), &old, &new).is_err());
     }
 }

@@ -105,6 +105,12 @@ fn listed(list: &str, device: &str) -> bool {
         .any(|line| line.split('\t').take(2).any(|field| field == device))
 }
 
+/// Peak of a block of samples on a scale a person can read: -60 dB is empty.
+pub fn level(samples: &[f32]) -> f32 {
+    let peak = samples.iter().fold(0f32, |peak, s| peak.max(s.abs()));
+    (1. + 20. * peak.max(1e-6).log10() / 60.).clamp(0., 1.)
+}
+
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stop();
@@ -114,6 +120,13 @@ impl Drop for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_is_logarithmic() {
+        assert_eq!(level(&[0.; 8]), 0.);
+        assert_eq!(level(&[0., -1.]), 1.);
+        assert!((level(&[0.03162]) - 0.5).abs() < 0.01);
+    }
 
     #[test]
     fn a_source_is_found_by_name_or_index() {

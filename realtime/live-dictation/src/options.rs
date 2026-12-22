@@ -1,0 +1,90 @@
+//! What the tray and the settings window change, and when it takes effect.
+
+use crate::config::{Config, Mode, PasteMethod, Profanity};
+
+/// One choice made in the window or the tray. The hotkey is not here: it
+/// counts only once KGlobalAccel has granted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Mode(Mode),
+    Device(String),
+    Paste(PasteMethod),
+    StopDelay(u64),
+    Fillers(bool),
+    Profanity(Profanity),
+}
+
+impl Change {
+    pub fn apply(self, config: &mut Config) {
+        match self {
+            Self::Mode(value) => config.mode = value,
+            Self::Device(value) => config.audio_device = value,
+            Self::Paste(value) => config.paste = value,
+            Self::StopDelay(value) => config.stop_delay_ms = value,
+            Self::Fillers(value) => config.fillers = value,
+            Self::Profanity(value) => config.profanity = value,
+        }
+    }
+}
+
+/// `wanted` is what the user sees at once; `active` follows it between
+/// dictations, so that one never changes under way.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub active: Config,
+    pub wanted: Config,
+}
+
+impl Options {
+    pub fn new(config: Config) -> Self {
+        Self {
+            active: config.clone(),
+            wanted: config,
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.active != self.wanted
+    }
+
+    /// Takes the wanted settings into use if nothing is being dictated.
+    pub fn apply(&mut self, idle: bool) -> bool {
+        let due = idle && self.pending();
+        if due {
+            self.active = self.wanted.clone();
+        }
+        due
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{Input, Machine};
+
+    #[test]
+    fn a_change_waits_for_the_end_of_the_dictation() {
+        let mut options = Options::new(Config::default());
+        let mut machine = Machine::new(options.active.mode);
+        machine.handle(Input::Start);
+        Change::Mode(Mode::Toggle).apply(&mut options.wanted);
+        Change::Paste(PasteMethod::CtrlV).apply(&mut options.wanted);
+        assert!(!options.apply(machine.is_idle()));
+        assert_eq!(options.active.paste, PasteMethod::ShiftInsert);
+        assert!(options.pending());
+
+        machine.handle(Input::Stop);
+        machine.handle(Input::StopDelayElapsed(1));
+        assert!(!options.apply(machine.is_idle()));
+        machine.handle(Input::Transcribed {
+            id: 1,
+            text: String::new(),
+        });
+        assert!(options.apply(machine.is_idle()));
+        assert_eq!(
+            (options.active.mode, options.active.paste),
+            (Mode::Toggle, PasteMethod::CtrlV)
+        );
+        assert!(!options.apply(true));
+    }
+}

@@ -2857,6 +2857,7 @@ dependencies = [
  "libc",
  "log",
  "serde",
+ "serde_json",
  "signal-hook",
  "speech-core",
  "text-cleanup",

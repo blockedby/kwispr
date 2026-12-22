@@ -10,10 +10,11 @@ use std::{
 
 use crate::{
     app::{Event, Sender},
+    instance,
     state::Input,
 };
 
-pub const COMMANDS: [&str; 5] = ["start", "stop", "toggle", "cancel", "quit"];
+pub const COMMANDS: [&str; 6] = ["start", "stop", "toggle", "cancel", "settings", "quit"];
 
 fn runtime_path(name: &str) -> Result<PathBuf, String> {
     std::env::var_os("XDG_RUNTIME_DIR")
@@ -22,7 +23,7 @@ fn runtime_path(name: &str) -> Result<PathBuf, String> {
 }
 
 fn socket() -> Result<PathBuf, String> {
-    runtime_path("kwispr-live.sock")
+    runtime_path(&format!("{}.sock", instance::name()))
 }
 
 fn event(command: &str) -> Option<Event> {
@@ -31,6 +32,7 @@ fn event(command: &str) -> Option<Event> {
         "stop" => Event::Input(Input::Stop),
         "toggle" => Event::Input(Input::Toggle),
         "cancel" => Event::Input(Input::Cancel),
+        "settings" => Event::ShowSettings,
         "quit" => Event::Quit,
         _ => return None,
     })
@@ -49,10 +51,13 @@ impl Drop for Server {
     }
 }
 
-pub fn serve(sender: Sender) -> Result<Server, String> {
-    let lock = File::create(runtime_path("kwispr-live.lock")?).map_err(|e| e.to_string())?;
-    lock.try_lock()
-        .map_err(|_| "kwispr-live is already running".to_string())?;
+/// `None` when another copy holds the lock.
+pub fn serve(sender: Sender) -> Result<Option<Server>, String> {
+    let lock = File::create(runtime_path(&format!("{}.lock", instance::name()))?)
+        .map_err(|e| e.to_string())?;
+    if lock.try_lock().is_err() {
+        return Ok(None);
+    }
     // Holding the lock, a socket file can only be a leftover.
     let path = socket()?;
     let _ = std::fs::remove_file(&path);
@@ -69,7 +74,7 @@ pub fn serve(sender: Sender) -> Result<Server, String> {
             }
         }
     });
-    Ok(Server { _lock: lock })
+    Ok(Some(Server { _lock: lock }))
 }
 
 pub fn send(command: &str) -> Result<(), String> {

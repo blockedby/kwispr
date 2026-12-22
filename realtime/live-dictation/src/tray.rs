@@ -1,5 +1,7 @@
 //! StatusNotifierItem tray icon; runs on ksni's own thread next to the GPUI loop.
 
+use std::path::{Path, PathBuf};
+
 use ksni::{
     blocking::{Handle, TrayMethods as _},
     menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem, SubMenu},
@@ -8,20 +10,58 @@ use ksni::{
 use crate::{
     app::{Event, Sender},
     config::Profanity,
-    state::Input,
+    instance,
+    options::Change,
+    state::{Activity, Input},
 };
 
-pub struct Tray {
-    sender: Sender,
+const ICONS: [(&str, &str); 4] = [
+    (
+        "kwispr-live-tray",
+        include_str!("../assets/kwispr-live-tray.svg"),
+    ),
+    (
+        "kwispr-live-tray-recording",
+        include_str!("../assets/kwispr-live-tray-recording.svg"),
+    ),
+    (
+        "kwispr-live-tray-busy",
+        include_str!("../assets/kwispr-live-tray-busy.svg"),
+    ),
+    (
+        "kwispr-live-tray-error",
+        include_str!("../assets/kwispr-live-tray-error.svg"),
+    ),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Ready,
+    Recording,
+    Busy,
+    Error,
+}
+
+/// What the tray shows; the app pushes a new one whenever it differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct View {
+    pub icon: Icon,
     pub status: String,
+    pub activity: Activity,
     pub fillers: bool,
     pub profanity: Profanity,
 }
 
+pub struct Tray {
+    sender: Sender,
+    icons: String,
+    view: View,
+}
+
 const MODES: [(Profanity, &str); 3] = [
-    (Profanity::Off, "Как есть"),
+    (Profanity::Off, "Оставлять"),
     (Profanity::Remove, "Убирать"),
-    (Profanity::Mask, "Маскировать"),
+    (Profanity::Mask, "Закрывать звёздочками"),
 ];
 
 impl Tray {
@@ -32,40 +72,77 @@ impl Tray {
 
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
-        "kwispr-live".into()
+        instance::name()
     }
 
     fn title(&self) -> String {
-        "Kwispr Live".into()
+        instance::title()
+    }
+
+    fn icon_theme_path(&self) -> String {
+        self.icons.clone()
     }
 
     fn icon_name(&self) -> String {
-        "audio-input-microphone".into()
+        let index = match self.view.icon {
+            Icon::Ready => 0,
+            Icon::Recording => 1,
+            Icon::Busy => 2,
+            Icon::Error => 3,
+        };
+        ICONS[index].0.into()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
-            title: "Kwispr Live".into(),
-            description: self.status.clone(),
+            title: instance::title(),
+            description: self.view.status.clone(),
             ..Default::default()
         }
     }
 
+    /// A left click.
+    fn activate(&mut self, _: i32, _: i32) {
+        self.send(Event::ShowSettings);
+    }
+
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        let recording = self.view.activity == Activity::Recording;
         vec![
             StandardItem {
-                label: self.status.clone(),
+                label: self.view.status.clone(),
                 enabled: false,
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
+            StandardItem {
+                label: if recording {
+                    "Закончить диктовку"
+                } else {
+                    "Начать диктовку"
+                }
+                .into(),
+                enabled: self.view.activity != Activity::Finishing,
+                activate: Box::new(|this: &mut Self| this.send(Event::Input(Input::Toggle))),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Отменить".into(),
+                icon_name: "dialog-cancel".into(),
+                visible: self.view.activity != Activity::Idle,
+                activate: Box::new(|this: &mut Self| this.send(Event::Input(Input::Cancel))),
                 ..Default::default()
             }
             .into(),
             ksni::MenuItem::Separator,
             CheckmarkItem {
                 label: "Убирать слова-паразиты".into(),
-                checked: self.fillers,
+                checked: self.view.fillers,
                 activate: Box::new(|this: &mut Self| {
-                    this.fillers = !this.fillers;
-                    this.send(Event::Switches(this.fillers, this.profanity));
+                    this.view.fillers = !this.view.fillers;
+                    this.send(Event::Change(Change::Fillers(this.view.fillers)));
                 }),
                 ..Default::default()
             }
@@ -76,11 +153,11 @@ impl ksni::Tray for Tray {
                     RadioGroup {
                         selected: MODES
                             .iter()
-                            .position(|m| m.0 == self.profanity)
+                            .position(|m| m.0 == self.view.profanity)
                             .unwrap_or(0),
                         select: Box::new(|this: &mut Self, index| {
-                            this.profanity = MODES[index].0;
-                            this.send(Event::Switches(this.fillers, this.profanity));
+                            this.view.profanity = MODES[index].0;
+                            this.send(Event::Change(Change::Profanity(this.view.profanity)));
                         }),
                         options: MODES
                             .iter()
@@ -97,9 +174,9 @@ impl ksni::Tray for Tray {
             .into(),
             ksni::MenuItem::Separator,
             StandardItem {
-                label: "Отменить диктовку".into(),
-                icon_name: "dialog-cancel".into(),
-                activate: Box::new(|this: &mut Self| this.send(Event::Input(Input::Cancel))),
+                label: "Настройки…".into(),
+                icon_name: "configure".into(),
+                activate: Box::new(|this: &mut Self| this.send(Event::ShowSettings)),
                 ..Default::default()
             }
             .into(),
@@ -114,14 +191,35 @@ impl ksni::Tray for Tray {
     }
 }
 
-pub fn spawn(sender: Sender, fillers: bool, profanity: Profanity) -> Option<Handle<Tray>> {
+/// The icons travel inside the binary, so that the tray is right even before
+/// anything is installed. Returns the theme directory.
+fn unpack_icons() -> std::io::Result<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .ok_or_else(|| std::io::Error::other("XDG_RUNTIME_DIR is not set"))?;
+    let root = Path::new(&runtime).join(format!("{}-icons", instance::name()));
+    let dir = root.join("hicolor/scalable/status");
+    std::fs::create_dir_all(&dir)?;
+    for (name, svg) in ICONS {
+        std::fs::write(dir.join(format!("{name}.svg")), svg)?;
+    }
+    Ok(root)
+}
+
+pub fn spawn(sender: Sender, view: View) -> Option<Handle<Tray>> {
+    let icons = unpack_icons()
+        .inspect_err(|e| log::warn!("tray icons: {e}"))
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let tray = Tray {
         sender,
-        status: "Загрузка модели".into(),
-        fillers,
-        profanity,
+        icons,
+        view,
     };
     tray.spawn()
         .inspect_err(|e| log::error!("no tray icon: {e}"))
         .ok()
+}
+
+pub fn update(handle: &Handle<Tray>, view: View) {
+    handle.update(|tray| tray.view = view);
 }

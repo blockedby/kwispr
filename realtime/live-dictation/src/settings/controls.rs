@@ -1,0 +1,611 @@
+//! The groups under the stage and the controls they are made of. Everything
+//! that can be clicked is a tab stop, and Space or Enter click it.
+
+use super::*;
+use gpui::{
+    ElementId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, anchored, canvas, deferred, fill,
+};
+
+const TOP_CARD: f32 = 152.;
+/// A focus ring that shows only for the keyboard and costs no layout.
+const RING: f32 = 2.;
+
+impl Menu {
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Device => "device",
+            Self::Paste => "paste",
+        }
+    }
+}
+
+const PASTE: [(PasteMethod, &str); 4] = [
+    (PasteMethod::ShiftInsert, "Shift+Insert"),
+    (PasteMethod::CtrlV, "Ctrl+V"),
+    (PasteMethod::CtrlShiftV, "Ctrl+Shift+V · терминал"),
+    (PasteMethod::None, "Только в буфер обмена"),
+];
+
+/// One choice of a segmented pill.
+pub(super) struct Segment {
+    pub label: &'static str,
+    pub width: f32,
+    pub change: Change,
+    pub selected: bool,
+}
+
+fn card(colors: Palette, title: &'static str) -> gpui::Div {
+    div()
+        .rounded(px(14.))
+        .bg(colors.surface)
+        .p(px(CARD_PADDING))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(colors.muted)
+                .child(title),
+        )
+}
+
+/// A one-line label with a control at the right end.
+fn line(label: &'static str, control: impl IntoElement) -> gpui::Div {
+    div()
+        .h(px(36.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(div().whitespace_nowrap().child(label))
+        .child(control)
+}
+
+fn small(color: gpui::Rgba, text: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .text_color(color)
+        .child(text.into())
+}
+
+/// The ring of the microphone check: what is left of its five seconds.
+fn ring(left: f32, track: gpui::Rgba, color: gpui::Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let center = bounds.center();
+            let radius = f32::from(bounds.size.width) / 2. - 2.;
+            let arc = |share: f32| {
+                let steps = (share * 60.).ceil().max(1.) as usize;
+                let mut path = gpui::PathBuilder::stroke(px(3.));
+                for step in 0..=steps {
+                    let angle = std::f32::consts::TAU * share * step as f32 / steps as f32;
+                    let to = point(
+                        center.x + px(radius * angle.sin()),
+                        center.y - px(radius * angle.cos()),
+                    );
+                    if step == 0 {
+                        path.move_to(to);
+                    } else {
+                        path.line_to(to);
+                    }
+                }
+                path.build()
+            };
+            for (share, color) in [(1., track), (left.clamp(0., 1.), color)] {
+                if let Ok(path) = arc(share) {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .size(px(36.))
+}
+
+impl Settings {
+    /// A focusable, clickable box.
+    pub(super) fn pressable(
+        &mut self,
+        id: impl Into<SharedString>,
+        colors: Palette,
+        cx: &mut Context<Self>,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let id: SharedString = id.into();
+        let handle = self.handle(&id, cx);
+        div()
+            .id(ElementId::Name(id))
+            .track_focus(&handle)
+            .border(px(RING))
+            .border_color(gpui::transparent_black())
+            .rounded(px(10.))
+            .cursor_pointer()
+            .focus_visible(move |style| style.border_color(colors.accent_text))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                click(this, window, cx);
+                cx.notify();
+            }))
+    }
+
+    /// Choices side by side; the highlight slides to the selected one.
+    pub(super) fn pill(
+        &mut self,
+        id: &'static str,
+        segments: Vec<Segment>,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (mut left, mut at, mut width) = (0., 0., 0.);
+        for segment in &segments {
+            if segment.selected {
+                (at, width) = (left, segment.width);
+            }
+            left += segment.width;
+        }
+        let at = self.tween(format!("{id}-at"), at);
+        let width = self.tween(format!("{id}-width"), width);
+        let mut bar = div()
+            .relative()
+            .flex()
+            .flex_shrink_0()
+            .rounded(px(13.))
+            .bg(colors.raised)
+            .p(px(3.))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .bottom(px(3.))
+                    .left(px(3. + at))
+                    .w(px(width))
+                    .rounded(px(10.))
+                    .bg(colors.coral),
+            );
+        for (index, segment) in segments.into_iter().enumerate() {
+            let change = segment.change;
+            let button = self
+                .pressable(format!("{id}-{index}"), colors, cx, move |this, _, _| {
+                    this.send(Event::Change(change.clone()))
+                })
+                .relative()
+                .w(px(segment.width))
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .whitespace_nowrap()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if segment.selected {
+                    colors.on_coral
+                } else {
+                    colors.text
+                })
+                // On the coral highlight the coral ring would vanish.
+                .when(segment.selected, |b| {
+                    b.focus_visible(move |style| style.border_color(colors.text))
+                })
+                .child(segment.label);
+            bar = bar.child(button);
+        }
+        bar
+    }
+
+    fn switch(
+        &mut self,
+        id: &'static str,
+        on: bool,
+        colors: Palette,
+        cx: &mut Context<Self>,
+        event: fn(bool) -> Event,
+    ) -> gpui::Stateful<gpui::Div> {
+        let slide = self.tween(id, if on { 1. } else { 0. });
+        let track = if on { colors.coral } else { colors.raised };
+        self.pressable(id, colors, cx, move |this, _, _| this.send(event(!on)))
+            .rounded(px(18.))
+            .p(px(2.))
+            .child(
+                div()
+                    .w(px(46.))
+                    .h(px(26.))
+                    .rounded(px(13.))
+                    .bg(track)
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(3.))
+                            .left(px(3. + 20. * slide))
+                            .size(px(20.))
+                            .rounded(px(10.))
+                            .bg(if on { colors.on_coral } else { colors.muted }),
+                    ),
+            )
+    }
+
+    /// The current value as a button; the choices float under it.
+    fn dropdown(
+        &mut self,
+        menu: Menu,
+        width: f32,
+        choices: Vec<(String, bool, Change)>,
+        current: String,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let id = menu.id();
+        let open = self.open == Some(menu);
+        let selected = choices.iter().position(|c| c.1).unwrap_or(0);
+        let head = self
+            .pressable(id, colors, cx, move |this, window, cx| {
+                this.open = (this.open != Some(menu)).then_some(menu);
+                if menu == Menu::Device {
+                    this.send(Event::RefreshDevices);
+                }
+                if this.open.is_some() {
+                    // The item exists from the next frame on; its handle now.
+                    let item: SharedString = format!("{}-{selected}", menu.id()).into();
+                    let handle = this.handle(&item, cx);
+                    window.focus(&handle, cx);
+                }
+            })
+            .w_full()
+            .h(px(40.))
+            .px(px(12.))
+            .bg(colors.raised)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().truncate().child(current))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(colors.muted)
+                    .child(if open { "▲" } else { "▼" }),
+            );
+        let mut column = div().flex().flex_col().child(head);
+        let shown = self.tween(format!("{id}-open"), if open { 1. } else { 0. });
+        if !open {
+            return column;
+        }
+        self.items.clear();
+        let mut list = div()
+            .occlude()
+            .w(px(width))
+            .mt(px(6. - 4. * (1. - shown)))
+            .p(px(4.))
+            .rounded(px(12.))
+            .bg(colors.raised)
+            .opacity(shown)
+            .shadow(vec![BoxShadow {
+                color: faded(rgb(0x000000), 0.45).into(),
+                offset: point(px(0.), px(8.)),
+                blur_radius: px(24.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .font_family(FONT)
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .text_color(colors.text)
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.open = None;
+                cx.notify();
+            }));
+        for (index, (label, selected, change)) in choices.into_iter().enumerate() {
+            let item_id: SharedString = format!("{id}-{index}").into();
+            self.items.push(item_id.clone());
+            let item = self
+                .pressable(item_id, colors, cx, move |this, window, cx| {
+                    this.send(Event::Change(change.clone()));
+                    this.open = None;
+                    this.focus_on(id, window, cx);
+                })
+                .rounded(px(8.))
+                .px(px(8.))
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .hover(move |style| style.bg(colors.surface))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(6.))
+                        .rounded(px(3.))
+                        .when(selected, |d| d.bg(colors.coral)),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label));
+            list = list.child(item);
+        }
+        // Laid out in an empty box of its own, so that it opens below the button.
+        column = column.child(
+            div()
+                .h(px(0.))
+                .child(deferred(anchored().snap_to_window().child(list)).with_priority(1)),
+        );
+        column
+    }
+
+    fn slider_value(&self, x: Pixels) -> u64 {
+        let track = self.slider.get();
+        let share = f32::from(x - track.origin.x) / f32::from(track.size.width).max(1.);
+        let steps = (share.clamp(0., 1.) * (DELAY_MAX / DELAY_STEP) as f32).round();
+        steps as u64 * DELAY_STEP
+    }
+
+    pub(super) fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging.is_some() && event.pressed_button == Some(MouseButton::Left) {
+            self.dragging = Some(self.slider_value(event.position.x));
+            cx.notify();
+        }
+    }
+
+    /// The value is saved once, when the thumb is let go.
+    pub(super) fn drop_slider(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(value) = self.dragging.take() {
+            self.send(Event::Change(Change::StopDelay(value)));
+            cx.notify();
+        }
+    }
+
+    fn tail_slider(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let saved = self.state.config.stop_delay_ms;
+        let value = self.dragging.unwrap_or(saved);
+        let share = (value as f32 / DELAY_MAX as f32).min(1.);
+        let bounds = self.slider.clone();
+        let painted = canvas(
+            move |area, _, _| bounds.set(area),
+            move |area, (), window, _| {
+                let middle = area.center().y;
+                let width = area.size.width;
+                let bar = |to: Pixels| Bounds {
+                    origin: point(area.origin.x, middle - px(3.)),
+                    size: Size::new(to, px(6.)),
+                };
+                window.paint_quad(fill(bar(width), colors.raised).corner_radii(px(3.)));
+                window.paint_quad(fill(bar(width * share), colors.coral).corner_radii(px(3.)));
+                let thumb = Bounds {
+                    origin: point(area.origin.x + width * share - px(9.), middle - px(9.)),
+                    size: Size::new(px(18.), px(18.)),
+                };
+                window.paint_quad(fill(thumb, colors.text).corner_radii(px(9.)));
+                if !colors.dark {
+                    window.paint_quad(
+                        gpui::outline(thumb, colors.coral, Default::default()).corner_radii(px(9.)),
+                    );
+                }
+            },
+        )
+        .size_full();
+        let handle = self.handle(&"tail".into(), cx);
+        let track = div()
+            .id("tail")
+            .track_focus(&handle)
+            .border(px(RING))
+            .border_color(gpui::transparent_black())
+            .rounded(px(10.))
+            .focus_visible(move |style| style.border_color(colors.accent_text))
+            .cursor_pointer()
+            .h(px(32.))
+            .px(px(10.))
+            .child(painted)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.dragging = Some(this.slider_value(event.position.x));
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, _| {
+                let next = match event.keystroke.key.as_str() {
+                    "left" | "down" => saved.saturating_sub(DELAY_STEP).min(DELAY_MAX),
+                    "right" | "up" => (saved + DELAY_STEP).min(DELAY_MAX.max(saved)),
+                    "home" => 0,
+                    "end" => DELAY_MAX,
+                    _ => return,
+                };
+                this.send(Event::Change(Change::StopDelay(next)));
+            }));
+        let seconds = format!("{:.2} с", value as f32 / 1000.).replace('.', ",");
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child("Хвост записи")
+                    .child(div().text_color(colors.muted).child(seconds)),
+            )
+            .child(track.mx(px(-RING - 1.)))
+    }
+
+    fn microphone(&mut self, width: f32, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let state = &self.state;
+        let saved = state.config.audio_device.clone();
+        let devices = state.devices.as_ref().and_then(|d| d.as_ref().ok());
+        let mut choices = vec![(
+            "Как в системе".to_string(),
+            saved.is_empty(),
+            Change::Device(String::new()),
+        )];
+        for device in devices.into_iter().flatten() {
+            choices.push((
+                device.description.clone(),
+                saved == device.name,
+                Change::Device(device.name.clone()),
+            ));
+        }
+        if !saved.is_empty() && !choices.iter().any(|c| c.1) {
+            let absent = if devices.is_some() {
+                format!("Не подключён: {saved}")
+            } else {
+                saved.clone()
+            };
+            choices.push((absent, true, Change::Device(saved.clone())));
+        }
+        let current = choices
+            .iter()
+            .find(|c| c.1)
+            .map(|c| c.0.clone())
+            .unwrap_or_default();
+        let broken = match &state.devices {
+            Some(Err(error)) => Some(format!("Список микрофонов недоступен: {error}")),
+            _ => None,
+        };
+        let error = state.meter_error.clone().or(broken);
+        let running = state.level.is_some();
+        let left = state.meter_left;
+        let inner = width - CARD_PADDING * 2.;
+        let list = self.dropdown(Menu::Device, inner, choices, current, colors, cx);
+
+        let check = self
+            .pressable("meter", colors, cx, move |this, _, _| {
+                this.send(Event::Meter(!running))
+            })
+            .h(px(40.))
+            .flex()
+            .items_center()
+            .justify_center();
+        let check = if running {
+            check.rounded(px(20.)).w(px(40.)).child(
+                div()
+                    .relative()
+                    .size(px(36.))
+                    .child(ring(left, colors.raised, colors.coral))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.))
+                            .child(format!("{}", (left * 5.).ceil().max(1.))),
+                    ),
+            )
+        } else {
+            check
+                .rounded(px(20.))
+                .px(px(12.))
+                .bg(colors.raised)
+                .text_size(px(13.))
+                .child("Проверить")
+        };
+        let bar_color = if running {
+            colors.coral
+        } else {
+            faded(colors.muted, 0.45)
+        };
+        let wave = div()
+            .flex_1()
+            .min_w_0()
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .children(self.levels.iter().map(|&level| {
+                div()
+                    .w(px(3.))
+                    .h(px(4. + 32. * level))
+                    .rounded(px(1.5))
+                    .bg(bar_color)
+            }));
+        let mut card = card(colors, "МИКРОФОН").child(list).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(check)
+                .child(wave),
+        );
+        if let Some(error) = error {
+            card = card.child(small(colors.accent_text, error));
+        }
+        card
+    }
+
+    fn text_card(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let config = &self.state.config;
+        let (fillers, profanity) = (config.fillers, config.profanity);
+        let switch = self.switch("fillers", fillers, colors, cx, |on| {
+            Event::Change(Change::Fillers(on))
+        });
+        let segments = [
+            (Profanity::Off, "Оставлять", 92.),
+            (Profanity::Remove, "Убирать", 80.),
+            (Profanity::Mask, "***", 50.),
+        ]
+        .into_iter()
+        .map(|(value, label, width)| Segment {
+            label,
+            width,
+            change: Change::Profanity(value),
+            selected: value == profanity,
+        })
+        .collect();
+        let pill = self.pill("profanity", segments, colors, cx);
+        card(colors, "ТЕКСТ")
+            .child(line("Убирать слова-паразиты", switch))
+            .child(line("Мат", pill))
+    }
+
+    fn paste_card(&mut self, width: f32, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let paste = self.state.config.paste;
+        let choices: Vec<_> = PASTE
+            .iter()
+            .map(|&(method, label)| (label.to_string(), method == paste, Change::Paste(method)))
+            .collect();
+        let current = choices
+            .iter()
+            .find(|c| c.1)
+            .map(|c| c.0.clone())
+            .unwrap_or_default();
+        let inner = width - CARD_PADDING * 2.;
+        let list = self.dropdown(Menu::Paste, inner, choices, current, colors, cx);
+        let tail = self.tail_slider(colors, cx);
+        card(colors, "ВСТАВКА").child(list).child(tail)
+    }
+
+    fn start_card(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let on = self.state.autostart;
+        let switch = self.switch("autostart", on, colors, cx, Event::Autostart);
+        card(colors, "ЗАПУСК").child(line("Запускать при входе", switch))
+    }
+
+    pub(super) fn groups(
+        &mut self,
+        column: f32,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Built in the order Tab goes through them.
+        let microphone = self.microphone(column, colors, cx);
+        let text = self.text_card(colors, cx);
+        let paste = self.paste_card(column, colors, cx);
+        let start = self.start_card(colors, cx);
+        let side = |top: gpui::Div, bottom: gpui::Div| {
+            div()
+                .w(px(column))
+                .flex()
+                .flex_col()
+                .gap(px(GAP))
+                .child(top.h(px(TOP_CARD)))
+                .child(bottom.flex_1())
+        };
+        div()
+            .px(px(SIDE))
+            .flex()
+            .gap(px(GAP))
+            .child(side(microphone, text))
+            .child(side(paste, start))
+            .into_any_element()
+    }
+}

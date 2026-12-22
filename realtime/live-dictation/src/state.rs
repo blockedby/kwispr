@@ -68,6 +68,14 @@ pub enum Effect {
     Error(String),
 }
 
+/// What the tray shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Idle,
+    Recording,
+    Finishing,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Idle,
@@ -99,6 +107,20 @@ impl Machine {
 
     pub fn is_idle(&self) -> bool {
         self.phase == Phase::Idle
+    }
+
+    pub fn activity(&self) -> Activity {
+        match self.phase {
+            Phase::Idle => Activity::Idle,
+            Phase::Recording { .. } => Activity::Recording,
+            Phase::Stopping | Phase::Finalizing | Phase::Pasting => Activity::Finishing,
+        }
+    }
+
+    /// Only between dictations: a running one keeps the mode it began with.
+    pub fn set_mode(&mut self, mode: Mode) {
+        debug_assert!(self.is_idle());
+        self.mode = mode;
     }
 
     fn start(&mut self, pressed: Option<Duration>) -> Vec<Effect> {

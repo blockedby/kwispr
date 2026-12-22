@@ -1,11 +1,25 @@
-//! The layer-shell panel in the bottom right corner.
+//! The layer-shell panel in the bottom right corner. The settings window
+//! draws the same panel on its stage.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
+};
 
 use gpui::{
-    App, AppContext as _, Bounds, HighlightStyle, IntoElement, ParentElement as _, Render, Size,
-    Styled as _, StyledText, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, layer_shell::*, point, px, rgba,
+    App, AppContext as _, Bounds, Div, HighlightStyle, IntoElement, ParentElement as _, Render,
+    Rgba, Size, Styled as _, StyledText, Task, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, div, layer_shell::*, point, px,
+};
+
+use crate::{
+    instance,
+    theme::{self, FONT},
 };
 
 const WIDTH: f32 = 560.;
@@ -57,8 +71,88 @@ impl View {
     }
 }
 
+/// Loudness of the last five frames, oldest first.
+pub type Levels = [f32; 5];
+/// How often the bars follow the microphone.
+const FRAME: Duration = Duration::from_millis(50);
+
+/// The panel: its surface and type. The overlay is dark on every system.
+pub fn panel(size: f32, line: f32) -> Div {
+    let colors = theme::palette(true);
+    div()
+        .p(px(PADDING))
+        .rounded(px(18.))
+        .bg(colors.surface)
+        .font_family(FONT)
+        .text_color(colors.text)
+        .text_size(px(size))
+        .line_height(px(line))
+        .flex()
+        .items_end()
+        .gap(px(12.))
+}
+
+/// The icon's mark, alive: sound-wave bars before a text cursor.
+pub fn mark(levels: Levels, bars: Rgba, cursor: Rgba, line: f32) -> Div {
+    // The outer bars move less, as in the icon.
+    let shape = [0.55, 0.85, 1., 0.8, 0.5];
+    let height = |i: usize| 4. + (line - 8.) * (levels[i] * shape[i]).clamp(0., 1.);
+    let serif = move || div().w(px(9.)).h(px(2.)).rounded(px(1.)).bg(cursor);
+    div()
+        .flex_shrink_0()
+        .h(px(line))
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .children(
+            (0..levels.len()).map(|i| div().w(px(3.)).h(px(height(i))).rounded(px(1.5)).bg(bars)),
+        )
+        .child(
+            div()
+                .ml(px(3.))
+                .h(px(20.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_between()
+                .child(serif())
+                .child(div().w(px(2.5)).h(px(16.)).bg(cursor))
+                .child(serif()),
+        )
+}
+
 struct Overlay {
     view: Rc<RefCell<View>>,
+    levels: Levels,
+    _meter: Task<()>,
+}
+
+impl Overlay {
+    fn new(view: Rc<RefCell<View>>, level: Arc<AtomicU32>, cx: &mut gpui::Context<Self>) -> Self {
+        let meter = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FRAME).await;
+                let level = f32::from_bits(level.swap(0, Ordering::Relaxed));
+                let updated = this.update(cx, |this, cx| {
+                    if this.view.borrow().status == Status::Listening {
+                        let last = this.levels[4];
+                        this.levels.rotate_left(1);
+                        // Rises at once, falls gently.
+                        this.levels[4] = level.max(last * 0.65);
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            view,
+            levels: [0.; 5],
+            _meter: meter,
+        }
+    }
 }
 
 impl Render for Overlay {
@@ -67,18 +161,19 @@ impl Render for Overlay {
         if view.status == Status::Blank {
             return div();
         }
-        let (dot, text, color, dim_from) = match view.status {
-            Status::Error(message) => (0xff6b6bff, message, 0xffb4b4ff, None),
+        let colors = theme::palette(true);
+        let (bars, levels, text, color, dim_from) = match view.status {
+            Status::Error(message) => (colors.coral, [0.; 5], message, colors.accent_text, None),
             status => {
-                let (dot, placeholder) = if status == Status::Listening {
-                    (0xff5555ff, "Слушаю…")
+                let (bars, levels, placeholder) = if status == Status::Listening {
+                    (colors.coral, self.levels, "Слушаю…")
                 } else {
-                    (0xe0a040ff, "Распознаю…")
+                    (colors.muted, [0.15; 5], "Распознаю…")
                 };
                 if view.text.is_empty() {
-                    (dot, placeholder.to_string(), 0x7d828fff, None)
+                    (bars, levels, placeholder.to_string(), colors.muted, None)
                 } else {
-                    (dot, view.text, 0xffffffff, Some(view.confirmed))
+                    (bars, levels, view.text, colors.text, Some(view.confirmed))
                 }
             }
         };
@@ -87,7 +182,7 @@ impl Render for Overlay {
             .map(|from| {
                 let style = HighlightStyle {
                     // Opaque on purpose: a translucent highlight is blended over white.
-                    color: Some(rgba(0x7d828fff).into()),
+                    color: Some(colors.muted.into()),
                     ..Default::default()
                 };
                 (from..text.len(), style)
@@ -98,27 +193,10 @@ impl Render for Overlay {
         // The surface has a fixed maximum size and is transparent and click-through;
         // the panel sits at its bottom edge and so grows upward.
         div().size_full().flex().flex_col().justify_end().child(
-            div()
+            panel(18., LINE)
                 .w_full()
-                .p(px(PADDING))
-                .rounded(px(18.))
-                .bg(rgba(0x17191fff))
-                // GPUI's default ".SystemUIFont" does not resolve on Linux.
-                .font_family("Noto Sans")
-                .text_color(rgba(color))
-                .text_size(px(18.))
-                .line_height(px(LINE))
-                .flex()
-                .items_end()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .mb(px((LINE - 10.) / 2.))
-                        .size(px(10.))
-                        .rounded(px(5.))
-                        .bg(rgba(dot)),
-                )
+                .text_color(color)
+                .child(mark(levels, bars, colors.text, LINE))
                 .child(
                     // Bottom-justified clip box: overflow leaves through the top,
                     // so the newest lines stay visible.
@@ -152,6 +230,9 @@ struct Slot {
 pub struct Controller {
     slot: Rc<RefCell<Slot>>,
     view: Rc<RefCell<View>>,
+    /// Loudness since the overlay last looked, as `f32` bits; the microphone
+    /// thread writes it.
+    pub level: Arc<AtomicU32>,
 }
 
 fn close(window: WindowHandle<Overlay>, cx: &mut App) {
@@ -183,10 +264,10 @@ impl Controller {
                 origin: point(px(0.), px(0.)),
                 size: Size::new(px(WIDTH), px(LINE * MAX_LINES + PADDING * 2.)),
             })),
-            app_id: Some("org.kwispr.Live".into()),
+            app_id: Some(instance::app_id()),
             window_background: WindowBackgroundAppearance::Transparent,
             kind: WindowKind::LayerShell(LayerShellOptions {
-                namespace: "kwispr-live".into(),
+                namespace: instance::name(),
                 layer: Layer::Overlay,
                 anchor: Anchor::BOTTOM | Anchor::RIGHT,
                 margin: Some((px(0.), px(MARGIN), px(MARGIN), px(0.))),
@@ -196,11 +277,12 @@ impl Controller {
             ..Default::default()
         };
         let view = self.view.clone();
+        let level = self.level.clone();
         let opened = cx.open_window(options, move |window, cx| {
             // An empty input region makes every click fall through.
             window.set_input_region(Some(&[]));
             window.on_next_frame(|_, _| log::info!("overlay visible"));
-            cx.new(|_| Overlay { view })
+            cx.new(|cx| Overlay::new(view, level, cx))
         });
         let slot = self.slot.clone();
         cx.spawn(async move |cx| {

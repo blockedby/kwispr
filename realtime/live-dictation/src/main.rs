@@ -2,16 +2,23 @@
 
 mod app;
 mod audio;
+mod autostart;
 mod clipboard;
 mod config;
 mod control;
+mod devices;
 mod hotkey;
+mod instance;
 mod keys;
 mod keystate;
+mod options;
 mod overlay;
 mod paste;
 mod recognizer;
+mod sample;
+mod settings;
 mod state;
+mod theme;
 mod tray;
 mod wav;
 
@@ -20,11 +27,14 @@ use std::{io::Write as _, path::PathBuf, time::SystemTime};
 use config::Config;
 
 const USAGE: &str = "usage:
-  kwispr-live [--config FILE]                 run the app (tray icon and hotkey)
+  kwispr-live [--config FILE]                 run the app (tray icon and hotkey);
+                                              opens the settings if it already runs
+  kwispr-live [--config FILE] --settings      run it and show the settings window
+  kwispr-live [--config FILE] --background    run it; do nothing if it already runs
   kwispr-live [--config FILE] --print-config  show the effective configuration
   kwispr-live [--config FILE] [--full-speed] --wav FILE...
                                               recognize files instead of the microphone
-  kwispr-live ctl start|stop|toggle|cancel|quit";
+  kwispr-live ctl start|stop|toggle|cancel|settings|quit";
 
 fn logger() {
     env_logger::Builder::from_env(
@@ -56,6 +66,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         };
     }
     let (mut path, mut print, mut full_speed, mut files) = (None, false, false, None);
+    let mut launch = app::Launch::Plain;
     let mut rest = args.drain(..);
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -67,6 +78,8 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 path = Some(PathBuf::from(value));
             }
             "--print-config" => print = true,
+            "--settings" => launch = app::Launch::Settings,
+            "--background" => launch = app::Launch::Background,
             "--full-speed" => full_speed = true,
             "--wav" => files = Some(rest.by_ref().collect::<Vec<_>>()),
             "--help" | "-h" => {
@@ -77,12 +90,23 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
     }
     drop(rest);
-    let path = path.unwrap_or_else(Config::default_path);
-    let config = Config::load(&path)?;
+    // Absolute, since the autostart entry may carry it.
+    let path = match path {
+        Some(path) => std::path::absolute(path).map_err(|e| e.to_string())?,
+        None => Config::default_path(),
+    };
+    let loaded = Config::load(&path);
     if print {
+        let config = loaded?;
         print!("{}", config.print());
         return Ok(());
     }
+    // The app itself starts on a broken file and says so in its window.
+    let (config, file_error) = match loaded {
+        Ok(config) => (config, None),
+        Err(error) if files.is_none() => (Config::default(), Some(error)),
+        Err(error) => return Err(error),
+    };
     // SAFETY: no other thread exists yet.
     unsafe {
         std::env::set_var("ORT_DYLIB_PATH", &config.ort_library);
@@ -94,10 +118,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     match files {
         Some(files) if !files.is_empty() => wav::run(&config, &files, full_speed),
         Some(_) => Err(USAGE.into()),
-        None => {
-            let key = config.hotkey.parse()?;
-            app::run(config, path, key)
-        }
+        None => app::run(config, path, launch, file_error),
     }
 }
 

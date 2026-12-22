@@ -56,6 +56,137 @@ fn key_code(name: &str) -> Option<i32> {
     NAMED.iter().find(|(n, _)| *n == lower).map(|&(_, c)| c)
 }
 
+/// Shifted symbols of the US layout and the keys they are on.
+const SHIFTED: &[(char, char)] = &[
+    ('!', '1'),
+    ('@', '2'),
+    ('#', '3'),
+    ('$', '4'),
+    ('%', '5'),
+    ('^', '6'),
+    ('&', '7'),
+    ('*', '8'),
+    ('(', '9'),
+    (')', '0'),
+    ('_', '-'),
+    ('+', '='),
+    ('{', '['),
+    ('}', ']'),
+    ('|', '\\'),
+    (':', ';'),
+    ('"', '\''),
+    ('<', ','),
+    ('>', '.'),
+    ('?', '/'),
+    ('~', '`'),
+];
+
+/// A key press as the settings window sees it.
+#[derive(Debug, Clone, Default)]
+pub struct Press<'a> {
+    /// GPUI's name of the key: "f9", "a", "pageup", "scroll_lock".
+    pub key: &'a str,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+/// Why a pressed combination cannot become the hotkey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Unsupported,
+    /// A character key without Ctrl, Alt or Meta would be lost for typing.
+    Typing,
+    /// The app itself presses it to paste.
+    Paste,
+    KdeWhisper,
+}
+
+impl Refusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Unsupported => "Эту клавишу назначить нельзя",
+            Self::Typing => "Добавьте Ctrl, Alt или Meta: без них клавиша нужна для набора",
+            Self::Paste => "Это сочетание вставляет текст",
+            Self::KdeWhisper => "Ctrl+. занято программой KDE Whisper",
+        }
+    }
+}
+
+/// The way the captured combination is written into the config file.
+pub fn spec_of(press: &Press) -> Result<String, Refusal> {
+    let mut key = press.key.to_string();
+    let mut chars = key.chars();
+    if let (true, Some(c), None) = (press.shift, chars.next(), chars.next())
+        && let Some(&(_, base)) = SHIFTED.iter().find(|(shifted, _)| *shifted == c)
+    {
+        key = base.into();
+    }
+    let single = key.chars().count() == 1;
+    let name = match key.as_str() {
+        "space" => "Space".into(),
+        "pause" => "Pause".into(),
+        "scroll_lock" => "ScrollLock".into(),
+        "insert" => "Insert".into(),
+        "home" => "Home".into(),
+        "end" => "End".into(),
+        "pageup" => "PageUp".into(),
+        "pagedown" => "PageDown".into(),
+        "menu" => "Menu".into(),
+        "print" => "Print".into(),
+        "+" => "Plus".into(),
+        "-" => "Minus".into(),
+        "=" => "Equal".into(),
+        "," => "Comma".into(),
+        "." => "Period".into(),
+        "/" => "Slash".into(),
+        "\\" => "Backslash".into(),
+        ";" => "Semicolon".into(),
+        "'" => "Apostrophe".into(),
+        "`" => "Grave".into(),
+        "[" => "BracketLeft".into(),
+        "]" => "BracketRight".into(),
+        _ if single => key.to_ascii_uppercase(),
+        _ if key.starts_with('f') && key[1..].parse::<u8>().is_ok() => key.to_ascii_uppercase(),
+        _ => return Err(Refusal::Unsupported),
+    };
+    let commanding = press.ctrl || press.alt || press.meta;
+    // These are fine alone: nothing is typed with them.
+    let standalone = matches!(
+        name.as_str(),
+        "Pause" | "ScrollLock" | "Menu" | "Print" | "Insert"
+    ) || name.len() > 1 && name.starts_with('F');
+    if !commanding && !standalone {
+        return Err(Refusal::Typing);
+    }
+    let paste = match (press.ctrl, press.shift, press.alt, press.meta) {
+        (true, _, false, false) => name == "V",
+        (false, true, false, false) => name == "Insert",
+        _ => false,
+    };
+    if paste {
+        return Err(Refusal::Paste);
+    }
+    let mut spec = String::new();
+    for (held, modifier) in [
+        (press.ctrl, "Ctrl+"),
+        (press.alt, "Alt+"),
+        (press.shift, "Shift+"),
+        (press.meta, "Meta+"),
+    ] {
+        if held {
+            spec.push_str(modifier);
+        }
+    }
+    spec.push_str(&name);
+    match spec.parse::<Hotkey>() {
+        Ok(_) => Ok(spec),
+        Err(_) if press.ctrl && name == "Period" => Err(Refusal::KdeWhisper),
+        Err(_) => Err(Refusal::Unsupported),
+    }
+}
+
 impl FromStr for Hotkey {
     type Err = String;
 
@@ -107,6 +238,59 @@ mod tests {
         assert_eq!(code("Meta+Space"), META | 0x20);
         assert_eq!(code("Pause"), 0x0100_0008);
         assert_eq!(code("ScrollLock"), 0x0100_0026);
+    }
+
+    fn press(key: &str, modifiers: &str) -> Result<String, Refusal> {
+        spec_of(&Press {
+            key,
+            ctrl: modifiers.contains('c'),
+            shift: modifiers.contains('s'),
+            alt: modifiers.contains('a'),
+            meta: modifiers.contains('m'),
+        })
+    }
+
+    #[test]
+    fn captured_keys_become_specs_that_parse_back() {
+        for (key, modifiers, spec) in [
+            ("f9", "", "F9"),
+            ("f19", "cs", "Ctrl+Shift+F19"),
+            ("a", "m", "Meta+A"),
+            ("!", "cs", "Ctrl+Shift+1"),
+            ("+", "m", "Meta+Plus"),
+            ("+", "ms", "Shift+Meta+Equal"),
+            (">", "as", "Alt+Shift+Period"),
+            ("space", "m", "Meta+Space"),
+            ("scroll_lock", "", "ScrollLock"),
+            ("pause", "", "Pause"),
+            ("pageup", "a", "Alt+PageUp"),
+            (".", "cs", "Ctrl+Shift+Period"),
+        ] {
+            assert_eq!(press(key, modifiers).as_deref(), Ok(spec), "{key}");
+            assert!(spec.parse::<Hotkey>().is_ok(), "{spec}");
+        }
+        assert_eq!(code(&press("!", "cs").unwrap()), code("Ctrl+Shift+1"));
+    }
+
+    #[test]
+    fn some_presses_are_refused() {
+        for (key, modifiers, why) in [
+            ("a", "", Refusal::Typing),
+            ("a", "s", Refusal::Typing),
+            ("space", "", Refusal::Typing),
+            ("home", "", Refusal::Typing),
+            ("insert", "s", Refusal::Paste),
+            ("v", "c", Refusal::Paste),
+            ("v", "cs", Refusal::Paste),
+            (".", "c", Refusal::KdeWhisper),
+            ("xf86audioplay", "", Refusal::Unsupported),
+            ("xf86launch9", "", Refusal::Unsupported),
+            ("escape", "c", Refusal::Unsupported),
+            ("tab", "c", Refusal::Unsupported),
+            ("f36", "", Refusal::Unsupported),
+        ] {
+            assert_eq!(press(key, modifiers), Err(why), "{key}");
+        }
     }
 
     #[test]
