@@ -12,7 +12,6 @@ use serde::Deserialize;
 pub const REFINER: &str = "gigaam-v4-e2e-rnnt";
 pub const DEFAULT: &str = "gigaam-v4";
 /// Tells who speaks in a file; a helper, not a model to dictate with.
-#[allow(dead_code)] // Offered by the files page next.
 pub const DIARIZER: &str = "nemotron-3-diarization";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -136,7 +135,6 @@ impl Catalog {
         self.models.iter().find(|m| m.id == id)
     }
 
-    #[allow(dead_code)] // Offered by the files page next.
     pub fn helper(&self, id: &str) -> Option<&Model> {
         self.helpers.iter().find(|m| m.id == id)
     }

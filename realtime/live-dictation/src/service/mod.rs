@@ -177,6 +177,11 @@ impl Service {
         }
     }
 
+    /// Returns once nothing is being dictated: dictation comes first.
+    pub fn wait_for_dictation(&self) {
+        stand_aside(&self.shared);
+    }
+
     /// Frees the model's memory; the next request loads it again.
     pub fn release(&self) {
         self.shared.release.store(true, Ordering::SeqCst);

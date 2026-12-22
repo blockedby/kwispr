@@ -14,14 +14,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use speech_core::pieces;
+use speech_core::{Word, pieces};
 
 use crate::{
     service::{self, PIECE, Service},
     words::Vocabulary,
 };
 use media::{Decoder, Tools};
-use text::Phrase;
+use std::ops::Range;
+use text::{Phrase, Written};
 
 const RATE: u64 = speech_core::SAMPLE_RATE as u64;
 /// An estimate is shown after this much work.
@@ -59,6 +60,16 @@ pub struct Item {
     /// What went wrong with a result that is otherwise whole.
     pub warning: Option<String>,
     pub remaining: Option<Duration>,
+    /// What speakers 1, 2, … are called; empty until a name is typed.
+    pub names: Arc<Vec<String>>,
+    /// Why the text is not split by speaker, though that was asked for.
+    pub unsplit: Option<String>,
+    /// The speakers are being settled, after the last word.
+    pub splitting: bool,
+    /// The raw words, from which the phrases are made again once speakers are known.
+    words: Arc<Vec<Word>>,
+    /// The files the result was saved to.
+    written: Vec<Written>,
     /// How much sound is recognized already; a retry goes on from here.
     done_samples: u64,
     /// Grows with every start and cancel, so that an abandoned run changes nothing.
@@ -97,6 +108,7 @@ struct Shared {
     tools: Tools,
     /// Where results are saved.
     root: PathBuf,
+    diarizer: speakers::Loader,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -137,6 +149,7 @@ impl Queue {
         service: Service,
         tools: Tools,
         root: PathBuf,
+        diarizer: speakers::Loader,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -145,6 +158,7 @@ impl Queue {
             service,
             tools,
             root,
+            diarizer,
             changed: Box::new(changed),
         });
         let worker = shared.clone();
@@ -182,6 +196,11 @@ impl Queue {
                 folder: None,
                 warning: None,
                 remaining: None,
+                names: Arc::default(),
+                unsplit: None,
+                splitting: false,
+                words: Arc::default(),
+                written: Vec::new(),
                 done_samples: 0,
                 run: 0,
                 revision: 0,
@@ -223,6 +242,7 @@ impl Queue {
             if item.active() || item.state == State::Choosing {
                 item.state = State::Cancelled;
                 item.remaining = None;
+                item.splitting = false;
                 item.run += 1;
             }
         });
@@ -235,6 +255,10 @@ impl Queue {
         };
         if item.state == State::Done && item.folder.is_none() {
             self.save(id, item.run);
+        } else if item.state == State::Done && item.unsplit.is_some() {
+            // The text is whole; the sound is only heard again for its speakers.
+            self.shared
+                .edit(id, None, |item| item.state = State::Waiting);
         } else if matches!(item.state, State::Cancelled | State::Failed(_)) {
             if item.tracks.is_empty() {
                 // It could not even be looked at.
@@ -249,6 +273,51 @@ impl Queue {
                     };
                 });
             }
+        }
+    }
+
+    /// Names a speaker. Two of one name are one person.
+    pub fn rename(&self, id: u64, speaker: u32, name: &str) {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.shared.edit(id, None, |item| {
+            let Some(index) = (speaker as usize).checked_sub(1) else {
+                return;
+            };
+            let same = (item.names.iter().enumerate())
+                .find(|(i, n)| *i != index && n.to_lowercase() == name.to_lowercase())
+                .filter(|_| !name.is_empty())
+                .map(|(i, _)| i as u32 + 1);
+            let names = Arc::make_mut(&mut item.names);
+            names.resize(names.len().max(speaker as usize), String::new());
+            match same {
+                Some(other) => {
+                    names[index].clear();
+                    for phrase in Arc::make_mut(&mut item.phrases) {
+                        if phrase.speaker == Some(speaker) {
+                            phrase.speaker = Some(other);
+                        }
+                    }
+                }
+                None => names[index] = name.clone(),
+            }
+        });
+        self.resave(id);
+    }
+
+    /// Gives some phrases to another speaker.
+    pub fn assign(&self, id: u64, phrases: Range<usize>, speaker: u32) {
+        self.shared.edit(id, None, |item| {
+            if let Some(moved) = Arc::make_mut(&mut item.phrases).get_mut(phrases) {
+                moved.iter_mut().for_each(|p| p.speaker = Some(speaker));
+            }
+        });
+        self.resave(id);
+    }
+
+    fn resave(&self, id: u64) {
+        let item = self.items().into_iter().find(|i| i.id == id);
+        if let Some(item) = item.filter(|i| i.folder.is_some()) {
+            self.save(id, item.run);
         }
     }
 
@@ -272,10 +341,30 @@ fn save(shared: &Shared, id: u64, run: u64) {
     }
     let vocabulary = Vocabulary::new(&shared.service.config());
     let model = item.model.as_deref().unwrap_or("default");
-    let saved = text::save(&shared.root, &item.name, model, &item.phrases, &vocabulary);
+    let mut written = item.written.clone();
+    let saved = match &item.folder {
+        Some(folder) => text::rewrite(
+            &mut written,
+            &item.name,
+            model,
+            &item.phrases,
+            &item.names,
+            &vocabulary,
+        )
+        .map(|()| (folder.clone(), written)),
+        None => text::save(
+            &shared.root,
+            &item.name,
+            model,
+            &item.phrases,
+            &item.names,
+            &vocabulary,
+        ),
+    };
     shared.edit(id, Some(run), |item| match saved {
-        Ok(folder) => {
+        Ok((folder, written)) => {
             item.folder = Some(folder);
+            item.written = written;
             item.warning = None;
         }
         Err(error) => {
@@ -353,6 +442,26 @@ fn transcribe(shared: &Shared, id: u64, run: u64) -> Result<bool, String> {
         .choose(item.model.as_deref(), None)
         .map_err(|e| recognition_message(&e))?;
     let message = |e: media::Error| e.message().to_owned();
+    let config = shared.service.config();
+    let unsplit = |why: String| format!("Говорящие не разделены: {why}. Текст сохранён.");
+    let mut why = None;
+    let mut diarizer = None;
+    if config.file_speakers {
+        shared.service.wait_for_dictation();
+        match (shared.diarizer)(&config) {
+            Ok(loaded) => diarizer = Some(loaded),
+            Err(error) => why = Some(unsplit(error)),
+        }
+    }
+    let mut hear = |samples: &[f32], why: &mut Option<String>| {
+        if let Some(listening) = &mut diarizer {
+            shared.service.wait_for_dictation();
+            if let Err(error) = listening.push(samples) {
+                *why = Some(unsplit(error));
+                diarizer = None;
+            }
+        }
+    };
     let mut decoder =
         Decoder::open(&shared.tools.ffmpeg, &item.path, item.track).map_err(message)?;
     let mut buffer = Vec::new();
@@ -366,6 +475,10 @@ fn transcribe(shared: &Shared, id: u64, run: u64) -> Result<bool, String> {
             break;
         }
         skip -= got as u64;
+        hear(&buffer, &mut why);
+        if current().is_none() {
+            return Ok(false);
+        }
     }
     buffer.clear();
     let mut done = item.done_samples;
@@ -386,6 +499,7 @@ fn transcribe(shared: &Shared, id: u64, run: u64) -> Result<bool, String> {
             return Ok(false);
         }
         let offset = done * 1000 / RATE;
+        hear(&piece, &mut why);
         let mut words = shared
             .service
             .words(&chosen, piece)
@@ -400,6 +514,7 @@ fn transcribe(shared: &Shared, id: u64, run: u64) -> Result<bool, String> {
         let elapsed = started.elapsed();
         let kept = shared.edit(id, Some(run), |item| {
             text::extend(Arc::make_mut(&mut item.phrases), &words);
+            Arc::make_mut(&mut item.words).extend_from_slice(&words);
             item.done_samples = done;
             item.done_ms = done_ms;
             item.remaining = item
@@ -416,7 +531,28 @@ fn transcribe(shared: &Shared, id: u64, run: u64) -> Result<bool, String> {
         return Err(media::Error::Unreadable.message().into());
     }
     let done_ms = done * 1000 / RATE;
+    let mut turns = None;
+    if let Some(mut listening) = diarizer {
+        if !shared.edit(id, Some(run), |item| item.splitting = true) {
+            return Ok(false);
+        }
+        shared.service.wait_for_dictation();
+        match listening.finish() {
+            Ok(found) => turns = Some(found),
+            Err(error) => why = Some(unsplit(error)),
+        }
+    }
     shared.edit(id, Some(run), |item| {
+        item.splitting = false;
+        item.unsplit = why;
+        if let Some(turns) = turns {
+            let count = Some(config.file_people).filter(|&n| n > 0);
+            let said = speakers::assign(&item.words, &turns, count);
+            let mut phrases = Vec::new();
+            text::extend_speaking(&mut phrases, &item.words, &said.words);
+            item.phrases = Arc::new(phrases);
+            item.names = Arc::default();
+        }
         // A file cut short ends well before what its header promises.
         let short = item
             .duration_ms

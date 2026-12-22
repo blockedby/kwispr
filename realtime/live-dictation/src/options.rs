@@ -34,6 +34,8 @@ pub enum Change {
     Remote(Box<Remote>),
     /// The model for files; empty is the default.
     FileModel(String),
+    FileSpeakers(bool),
+    FilePeople(u32),
     /// The model that has just been loaded.
     Model(String),
 }
@@ -59,6 +61,8 @@ impl Change {
             Self::Remote(value) => config.remote = *value,
             Self::Model(value) => config.model = value,
             Self::FileModel(value) => config.file_model = value,
+            Self::FileSpeakers(value) => config.file_speakers = value,
+            Self::FilePeople(value) => config.file_people = value,
         }
     }
 }

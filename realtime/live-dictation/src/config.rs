@@ -85,6 +85,10 @@ pub struct Config {
     pub mcp: bool,
     /// The model that transcribes files; empty is the one that answers other programs.
     pub file_model: String,
+    /// Files are split by who speaks.
+    pub file_speakers: bool,
+    /// How many people a file has; 0 leaves it to the model.
+    pub file_people: u32,
     /// The user's own words; they apply whether or not the builtin terms do.
     pub words: Vec<OwnWord>,
     /// Recognition through an API; off unless the user chooses it.
@@ -148,6 +152,8 @@ impl Default for Config {
             api_key: String::new(),
             mcp: false,
             file_model: String::new(),
+            file_speakers: false,
+            file_people: 0,
             words: Vec::new(),
             remote: Remote::default(),
         }
@@ -289,6 +295,16 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         value(new.api_key.as_str()),
     );
     change("mcp", old.mcp != new.mcp, value(new.mcp));
+    change(
+        "file_speakers",
+        old.file_speakers != new.file_speakers,
+        value(new.file_speakers),
+    );
+    change(
+        "file_people",
+        old.file_people != new.file_people,
+        value(i64::from(new.file_people)),
+    );
     change(
         "file_model",
         old.file_model != new.file_model,

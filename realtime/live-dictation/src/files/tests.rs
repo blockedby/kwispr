@@ -2,8 +2,14 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
+
+use speech_core::Turn;
 
 use super::*;
 use crate::service::tests::rig;
@@ -39,21 +45,53 @@ head -c $(($(cat "$file") * 64000)) /dev/zero
     }
 }
 
+/// Hears two people: the first ten seconds are one, the rest the other.
+struct Heard(u64);
+
+impl speakers::Diarizer for Heard {
+    fn push(&mut self, samples: &[f32]) -> Result<(), String> {
+        self.0 += samples.len() as u64 * 1000 / RATE;
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<Vec<Turn>, String> {
+        let turn = |speaker, start_ms, end_ms| Turn {
+            speaker,
+            start_ms,
+            end_ms,
+        };
+        Ok(vec![turn(4, 0, 10_000), turn(2, 10_000, self.0)])
+    }
+}
+
 struct Setup {
     rig: crate::service::tests::Rig,
     queue: Queue,
+    /// Whether the diarization model is there.
+    model: Arc<AtomicBool>,
 }
 
 impl Setup {
     fn new(name: &str) -> Self {
         let rig = rig(name, Duration::from_secs(60));
+        let model = Arc::new(AtomicBool::new(false));
         let queue = Queue::new(
             rig.service.clone(),
             tools(&rig.directory),
             rig.directory.join("results"),
+            {
+                let model = model.clone();
+                Box::new(move |_| {
+                    if model.load(Ordering::SeqCst) {
+                        Ok(Box::new(Heard(0)) as Box<dyn speakers::Diarizer>)
+                    } else {
+                        Err("модель не скачана".into())
+                    }
+                })
+            },
             || {},
         );
-        Self { rig, queue }
+        Self { rig, queue, model }
     }
 
     fn add(&self, name: &str, seconds: u64) -> u64 {
@@ -77,6 +115,12 @@ impl Setup {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn split(&self) {
+        let mut config = self.rig.service.config();
+        config.file_speakers = true;
+        self.rig.service.follow(&config, false);
     }
 
     fn dictate(&self, on: bool) {
@@ -147,4 +191,63 @@ fn a_failed_file_is_retried_and_says_why() {
     fs::write(setup.rig.directory.join("empty.wav"), "2").unwrap();
     setup.queue.retry(id);
     assert_eq!(setup.wait(id, State::Done).done_ms, 2_000);
+}
+
+#[test]
+fn without_the_model_the_text_is_kept_and_split_later() {
+    let setup = Setup::new("unsplit");
+    setup.split();
+    let id = setup.add("a.ogg", 45);
+    let done = setup.wait(id, State::Done);
+    assert!(
+        done.unsplit
+            .as_deref()
+            .unwrap()
+            .contains("модель не скачана")
+    );
+    assert!(done.phrases.iter().all(|p| p.speaker.is_none()));
+    let heard = done.phrases.clone();
+    setup.model.store(true, Ordering::SeqCst);
+    setup.queue.retry(id);
+    let started = Instant::now();
+    let split = loop {
+        let item = setup.queue.items().remove(0);
+        if item.state == State::Done && item.unsplit.is_none() {
+            break item;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // The same words and the same folder, now with speakers.
+    assert_eq!(split.folder, done.folder);
+    let words = |phrases: &[Phrase]| {
+        phrases
+            .iter()
+            .map(|p| p.text.clone())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(words(&split.phrases), words(&heard));
+    assert!(split.phrases.iter().any(|p| p.speaker == Some(1)));
+    assert!(split.phrases.iter().any(|p| p.speaker == Some(2)));
+}
+
+#[test]
+fn speakers_are_named_merged_and_moved_in_the_saved_text() {
+    let setup = Setup::new("names");
+    setup.model.store(true, Ordering::SeqCst);
+    setup.split();
+    let id = setup.add("a.ogg", 45);
+    let folder = setup.wait(id, State::Done).folder.unwrap();
+    let saved = || fs::read_to_string(folder.join("transcript.txt")).unwrap();
+    let item = || setup.queue.items().remove(0);
+    setup.queue.rename(id, 1, "  Катя ");
+    assert!(saved().starts_with("Катя: "), "{}", saved());
+    assert!(saved().contains("Говорящий 2: "));
+    setup.queue.assign(id, 0..1, 2);
+    assert_eq!(item().phrases[0].speaker, Some(2));
+    assert!(saved().starts_with("Говорящий 2: "), "{}", saved());
+    setup.queue.rename(id, 2, "катя");
+    assert!(item().phrases.iter().all(|p| p.speaker == Some(1)));
+    assert!(!saved().contains("Говорящий"), "{}", saved());
 }

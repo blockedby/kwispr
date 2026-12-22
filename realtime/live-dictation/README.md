@@ -75,6 +75,12 @@ Times are the model's own: words for GigaAM-v4 (both variants), tokens or words 
 segments for Whisper. Qwen3-ASR, Voxtral and Canary give none, so their times are those of the
 pieces of at most 20 s a recording is cut into.
 
+«Разделять по говорящим» tells up to eight speakers apart, with a helper model of 109 MB that
+the page offers to download. A click on a name renames the speaker or gives the passage to
+another one; two speakers of one name become one. TXT, Markdown, SRT and copying carry the
+names. The saved files are rewritten with them, except one edited since, which keeps your text
+while the new one goes beside it. A number of people can only merge speakers, never add one.
+
 ## Models
 
 The catalogue is `catalog.json`: the live GigaAM-v4, the full GigaAM-v4 and every model of

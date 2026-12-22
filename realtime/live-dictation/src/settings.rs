@@ -106,6 +106,8 @@ pub struct State {
     pub tried: Option<(u64, String)>,
     /// The catalogue with what is on disk.
     pub models: Vec<Row>,
+    /// The model that tells speakers apart.
+    pub diarizer: Option<Row>,
     /// The model that recognizes now.
     pub model: Option<String>,
     /// A model being loaded into memory.

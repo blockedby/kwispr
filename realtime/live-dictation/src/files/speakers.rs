@@ -1,12 +1,80 @@
 //! Which speaker says which word: the turns of a diarization model laid over the timed words
 //! of recognition.
 
-// The files page asks for speakers next.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, HashMap};
 
-use speech_core::{Turn, Word};
+use speech_core::{
+    Turn, Word,
+    remote::{Engine, LoadError, RemoteDiarizer},
+    wire,
+};
+
+use crate::{
+    config::Config,
+    models::{
+        self,
+        catalog::{Catalog, DIARIZER},
+        store::Presence,
+    },
+};
+
+/// A diarization of one recording: fed from its start, piece by piece.
+pub trait Diarizer {
+    fn push(&mut self, samples: &[f32]) -> Result<(), String>;
+    /// Every turn of what was fed.
+    fn finish(&mut self) -> Result<Vec<Turn>, String>;
+}
+
+/// Starts one with the current settings, or says in the user's words why it cannot.
+pub type Loader = Box<dyn Fn(&Config) -> Result<Box<dyn Diarizer>, String> + Send + Sync>;
+
+impl Diarizer for RemoteDiarizer {
+    fn push(&mut self, samples: &[f32]) -> Result<(), String> {
+        RemoteDiarizer::push(self, samples).map_err(|e| failed(&e))
+    }
+
+    fn finish(&mut self) -> Result<Vec<Turn>, String> {
+        RemoteDiarizer::finish(self).map_err(|e| failed(&e))
+    }
+}
+
+fn failed(error: &dyn std::fmt::Display) -> String {
+    log::warn!("diarization: {error}");
+    "движок разделения остановился".into()
+}
+
+/// The diarization model in an engine of its own, where recognition is set to run.
+pub fn engine(catalog: Catalog, engine: Engine) -> Loader {
+    Box::new(move |config| {
+        let store = models::store_of(config);
+        let model = (catalog.helper(DIARIZER))
+            .filter(|m| store.presence(m) == Presence::Installed)
+            .ok_or("модель не скачана")?;
+        let mut load = wire::Load {
+            model: store
+                .path(model, &model.parts[0])
+                .to_string_lossy()
+                .into_owned(),
+            language: String::new(),
+            live: false,
+            memory_mib: model.memory_mib,
+            device: config.compute.clone(),
+        };
+        let mut loaded = RemoteDiarizer::load(&engine, &load);
+        // The processor is fast enough where the card is full.
+        if matches!(loaded, Err(LoadError::NoMemory(_))) {
+            load.device = "cpu".into();
+            loaded = RemoteDiarizer::load(&engine, &load);
+        }
+        match loaded {
+            Ok(diarizer) => Ok(Box::new(diarizer) as Box<dyn Diarizer>),
+            Err(error) => {
+                log::warn!("diarizer: {error}");
+                Err("модель разделения не загрузилась".into())
+            }
+        }
+    })
+}
 
 /// A silence that may hide another voice: a word outside every turn takes a turn no farther
 /// than this, or the speaker of the word before it across no longer a pause.
@@ -106,6 +174,27 @@ fn nearest<'a>(
         .map(|t| t.speaker)
 }
 
+/// Less than this in a whole recording is a blip of the model and not a person. It is kept
+/// this low on purpose: somebody with a few short replies must stay.
+const BLIP_MS: u64 = 200;
+
+/// The turns without the speakers who are only a blip, if anybody else is left.
+fn without_blips(turns: &[Turn]) -> Vec<Turn> {
+    let mut time: HashMap<u32, u64> = HashMap::new();
+    for t in turns {
+        *time.entry(t.speaker).or_default() += t.end_ms.saturating_sub(t.start_ms);
+    }
+    let kept: Vec<Turn> = (turns.iter())
+        .filter(|t| time[&t.speaker] >= BLIP_MS)
+        .copied()
+        .collect();
+    if kept.is_empty() {
+        turns.to_vec()
+    } else {
+        kept
+    }
+}
+
 /// The turns of the `count` speakers who talk most. The model cannot be told how many there
 /// are, so a known number only merges the extra ones away; it cannot split one into two.
 fn most_talkative(turns: &[Turn], count: u32) -> Vec<Turn> {
@@ -139,8 +228,8 @@ pub struct Speakers {
 pub fn assign(words: &[Word], turns: &[Turn], count: Option<u32>) -> Speakers {
     let all = Turns::new(turns.to_vec());
     let kept = match count.filter(|&n| n > 0) {
-        Some(n) => Turns::new(most_talkative(turns, n)),
-        None => Turns::new(turns.to_vec()),
+        Some(n) => Turns::new(most_talkative(&without_blips(turns), n)),
+        None => Turns::new(without_blips(turns)),
     };
     let mut ids: Vec<u32> = Vec::new();
     let mut previous: Option<(u32, u64)> = None;
@@ -210,6 +299,17 @@ mod tests {
         let speakers = assign(&said, &turns, None);
         assert_eq!(speakers.words, [Some(1), Some(2), Some(2)]);
         assert_eq!(speakers.ids, [7, 2]);
+    }
+
+    #[test]
+    fn a_blip_is_nobody_and_a_short_reply_is_somebody() {
+        let turns = [
+            turn(1, 0, 60_000),
+            turn(3, 70_000, 70_020),
+            turn(2, 80_000, 80_400),
+        ];
+        let said = words(&[(100, 400), (70_000, 70_200), (80_000, 80_300)]);
+        assert_eq!(assign(&said, &turns, None).ids, [1, 2]);
     }
 
     #[test]

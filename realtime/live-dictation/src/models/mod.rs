@@ -11,7 +11,7 @@ use std::{path::PathBuf, sync::mpsc};
 use speech_core::{Device, ModelDescription, wire};
 
 use crate::{config::Config, cuda::Cuda};
-use catalog::{Catalog, DEFAULT, Group, Kind, Model};
+use catalog::{Catalog, DEFAULT, DIARIZER, Group, Kind, Model};
 use download::{Downloads, Progress};
 use store::{Presence, Store};
 
@@ -170,7 +170,7 @@ impl Library {
             }
         });
         let mut library = Self {
-            status: vec![Status::Absent; catalog.models.len()],
+            status: vec![Status::Absent; catalog.models.len() + catalog.helpers.len()],
             catalog,
             store,
             downloads,
@@ -181,8 +181,17 @@ impl Library {
         library
     }
 
+    /// Models and then helpers, as `status` is ordered.
+    fn all(catalog: &Catalog) -> impl Iterator<Item = &Model> {
+        catalog.models.iter().chain(&catalog.helpers)
+    }
+
     fn index(&self, id: &str) -> Option<usize> {
-        self.catalog.models.iter().position(|m| m.id == id)
+        Self::all(&self.catalog).position(|m| m.id == id)
+    }
+
+    fn at(&self, index: usize) -> &Model {
+        Self::all(&self.catalog).nth(index).expect("an index of it")
     }
 
     pub fn status(&self, id: &str) -> Option<&Status> {
@@ -191,7 +200,7 @@ impl Library {
 
     /// Looks at the disk again: another program may have installed or removed a model.
     pub fn refresh(&mut self) {
-        for (model, status) in self.catalog.models.iter().zip(&mut self.status) {
+        for (model, status) in Self::all(&self.catalog).zip(&mut self.status) {
             if status.busy() || *status == Status::Checking {
                 continue;
             }
@@ -246,7 +255,7 @@ impl Library {
             }
             Report::Progress(id, progress) => {
                 let Some(i) = self.index(&id) else { return };
-                let done = self.store.partial(&self.catalog.models[i]);
+                let done = self.store.partial(self.at(i));
                 // Words of a download that was cancelled or paused and queued again.
                 if self.status[i] == Status::Queued
                     && matches!(progress, Progress::Paused | Progress::Cancelled)
@@ -273,7 +282,9 @@ impl Library {
     pub fn download(&mut self, id: &str) {
         if let Some(i) = self.index(id)
             && self.status[i] != Status::Installed
-            && self.downloads.start(&self.catalog.models[i])
+            && self
+                .downloads
+                .start(Self::all(&self.catalog).nth(i).expect("found"))
         {
             self.status[i] = Status::Queued;
         }
@@ -281,7 +292,7 @@ impl Library {
 
     pub fn pause(&mut self, id: &str) {
         if let Some(i) = self.index(id) {
-            let model = &self.catalog.models[i];
+            let model = Self::all(&self.catalog).nth(i).expect("found");
             if self.downloads.pause(model) && self.status[i].busy() {
                 self.status[i] = Status::Paused {
                     done: self.store.partial(model),
@@ -292,7 +303,9 @@ impl Library {
 
     pub fn cancel(&mut self, id: &str) {
         if let Some(i) = self.index(id)
-            && self.downloads.cancel(&self.catalog.models[i])
+            && self
+                .downloads
+                .cancel(Self::all(&self.catalog).nth(i).expect("found"))
         {
             self.status[i] = Status::Absent;
         }
@@ -302,7 +315,7 @@ impl Library {
         let Some(i) = self.index(id) else {
             return Ok(());
         };
-        let model = &self.catalog.models[i];
+        let model = Self::all(&self.catalog).nth(i).expect("found");
         self.store
             .delete(model)
             .map_err(|e| format!("Не удалось удалить {}: {e}", model.name))?;
@@ -311,21 +324,29 @@ impl Library {
     }
 
     pub fn rows(&self) -> Vec<Row> {
-        self.catalog
-            .models
-            .iter()
+        (self.catalog.models.iter())
             .zip(&self.status)
-            .map(|(model, status)| Row {
-                id: model.id.clone(),
-                name: model.name.clone(),
-                description: model.description.clone(),
-                languages: model.languages.clone(),
-                live: model.live,
-                more: model.group == Group::More,
-                size: model.download_size(),
-                status: status.clone(),
-                kde: self.kde.contains(&model.id.to_ascii_lowercase()),
-            })
+            .map(|(model, status)| self.row(model, status))
             .collect()
+    }
+
+    /// The helper that tells speakers apart.
+    pub fn diarizer(&self) -> Option<Row> {
+        let index = self.index(DIARIZER)?;
+        Some(self.row(self.at(index), &self.status[index]))
+    }
+
+    fn row(&self, model: &Model, status: &Status) -> Row {
+        Row {
+            id: model.id.clone(),
+            name: model.name.clone(),
+            description: model.description.clone(),
+            languages: model.languages.clone(),
+            live: model.live,
+            more: model.group == Group::More,
+            size: model.download_size(),
+            status: status.clone(),
+            kde: self.kde.contains(&model.id.to_ascii_lowercase()),
+        }
     }
 }

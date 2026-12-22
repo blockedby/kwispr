@@ -27,7 +27,7 @@ use crate::{
     hotkey, http, lan,
     models::{
         self, Library, Report,
-        catalog::{Catalog, DEFAULT, Kind, REFINER},
+        catalog::{Catalog, DEFAULT, DIARIZER, Kind, REFINER},
         download,
     },
     options::{Change, Options},
@@ -573,6 +573,7 @@ impl Dictation {
             key_down: self.key_down,
             tried: self.tried.clone(),
             models: self.library.rows(),
+            diarizer: self.library.diarizer(),
             model: self.model.clone(),
             loading: self.loading.clone(),
             notice: self.notice.clone(),
@@ -939,7 +940,8 @@ impl Dictation {
 
     fn report(&mut self, report: Report) {
         let finished = match &report {
-            Report::Progress(id, download::Progress::Done) => Some(id.clone()),
+            // A helper recognizes nothing and is never taken as the model.
+            Report::Progress(id, download::Progress::Done) if id != DIARIZER => Some(id.clone()),
             _ => None,
         };
         if let Report::Progress(id, download::Progress::Failed(message)) = &report {
@@ -1443,6 +1445,8 @@ impl Dictation {
                 FileAction::Cancel(id) => self.files.cancel(id),
                 FileAction::Retry(id) => self.files.retry(id),
                 FileAction::Remove(id) => self.files.remove(id),
+                FileAction::Rename(id, speaker, name) => self.files.rename(id, speaker, &name),
+                FileAction::Move(id, phrases, speaker) => self.files.assign(id, phrases, speaker),
             },
             Event::FilesChanged => {}
             Event::SettingsOpened => {}
@@ -1637,6 +1641,7 @@ pub fn run(
         service.clone(),
         Tools::default(),
         documents.join("Kwispr/Transcriptions"),
+        files::speakers::engine(Catalog::load(), config.engine()),
         move || {
             let _ = results.unbounded_send(Event::FilesChanged);
         },
