@@ -198,3 +198,45 @@ fn a_long_recording_is_heard_whole_in_parts() {
     let (text, failed) = client.call("transcribe_audio", json!({"path": path, "model": "nope"}));
     assert!(failed && text.contains("unknown model"), "{text}");
 }
+
+#[test]
+fn a_cancelled_call_gets_no_answer() {
+    // An app that is healthy and never answers with a text.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = client("cancel", listener.local_addr().unwrap().port());
+    let (asked, waiting) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = [0; 4096];
+            let n = io::Read::read(&mut stream, &mut head).unwrap();
+            if head[..n].starts_with(b"GET /health") {
+                let body = r#"{"status":"ok"}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            } else {
+                held.push(stream);
+                let _ = asked.send(());
+            }
+        }
+    });
+    let path = recording(&client, 1600);
+    client.send(
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+            "name": "transcribe_audio", "arguments": {"path": path},
+        }}),
+    );
+    waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    client.send(
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": {"requestId": 5}}),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    // The next line answers the ping, not the cancelled call.
+    assert_eq!(client.ask("ping", Value::Null)["result"], json!({}));
+}
