@@ -26,6 +26,16 @@ fn remaining(seconds: u64) -> String {
     }
 }
 
+/// One decimal where it tells something.
+fn speed_text(bytes: u64) -> String {
+    let megabytes = bytes as f64 / 1e6;
+    if (1.0..10.0).contains(&megabytes) {
+        format!("{megabytes:.1} МБ").replace('.', ",")
+    } else {
+        bytes_text(bytes)
+    }
+}
+
 /// The line under a row's description: size and languages, or what is going on.
 fn meta(row: &Row) -> (String, bool) {
     let of = |done: u64| format!("{} из {}", bytes_text(done), bytes_text(row.size));
@@ -35,7 +45,7 @@ fn meta(row: &Row) -> (String, bool) {
             if *speed > 0 {
                 text += &format!(
                     " · {}/с · {}",
-                    bytes_text(*speed),
+                    speed_text(*speed),
                     remaining(total.saturating_sub(*done) / speed)
                 );
             }
@@ -50,7 +60,9 @@ fn meta(row: &Row) -> (String, bool) {
             "На диске лежит другой файл с этим именем. Он не тронут.".into(),
             true,
         ),
-        Status::Absent | Status::Installed => (
+        // The button names the size.
+        Status::Absent => (row.languages.clone(), false),
+        Status::Installed => (
             format!("{} · {}", bytes_text(row.size), row.languages),
             false,
         ),
@@ -517,32 +529,34 @@ impl Settings {
             .iter()
             .filter(|r| r.more && Some(&r.id) != current.as_ref())
             .collect();
-        let open = self.more;
-        let label = if open {
-            "Ещё модели ▲".to_string()
-        } else {
-            format!("Ещё модели ({}) ▼", more.len())
-        };
-        let toggle = self.button(
-            "more".into(),
-            label,
-            Look::Plain,
-            colors,
-            cx,
-            |this, _, _| this.more = !this.more,
-        );
-        self.row_at.push(("more".into(), list.len()));
-        list.push(
-            div()
-                .px(px(SIDE + 2.))
-                .py(px(12.))
-                .flex()
-                .child(toggle)
-                .into_any_element(),
-        );
-        for row in more {
-            if open || row.status != Status::Absent {
-                push(self, &mut list, row, cx);
+        if !more.is_empty() {
+            let open = self.more;
+            let label = if open {
+                "Ещё модели ▲".to_string()
+            } else {
+                format!("Ещё модели ({}) ▼", more.len())
+            };
+            let toggle = self.button(
+                "more".into(),
+                label,
+                Look::Plain,
+                colors,
+                cx,
+                |this, _, _| this.more = !this.more,
+            );
+            self.row_at.push(("more".into(), list.len()));
+            list.push(
+                div()
+                    .px(px(SIDE + 2.))
+                    .py(px(12.))
+                    .flex()
+                    .child(toggle)
+                    .into_any_element(),
+            );
+            for row in more {
+                if open || row.status != Status::Absent {
+                    push(self, &mut list, row, cx);
+                }
             }
         }
         list.push(div().h(px(8.)).into_any_element());
@@ -570,6 +584,7 @@ impl Settings {
                         .right_0()
                         .bottom_0()
                         .h(px(18.))
+                        .rounded_b(px(RADIUS))
                         .bg(linear_gradient(
                             0.,
                             linear_color_stop(colors.base, 0.),
