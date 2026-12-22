@@ -8,6 +8,13 @@ Model weights are not part of this repository. A model directory holds `gigaam-m
 and the four ONNX graphs it names. ONNX Runtime is loaded at run time from
 `ORT_DYLIB_PATH` (developed against 1.32.0; the crate asks for API 24 or newer).
 
+## GGUF models (feature `transcribe-cpp`)
+
+`cpp` runs models through the vendored transcribe.cpp 0.4.0: streaming ones give partials,
+the others recognize in `finish` (`live()` tells which). `remote` is the same trait over the
+`kwispr-engine` child process, so the caller links no native code of it. The engine's
+libraries are gathered into `target/<profile>/engine-lib`; put that on `LD_LIBRARY_PATH`.
+
 ## Build and test
 
 It is a member of the `realtime/` workspace; from there:

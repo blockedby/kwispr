@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Installs live dictation for this user: the binary, the ONNX Runtime CPU
-# library and the model under ~/.local/share/kwispr-live, plus the menu entry
-# and its icon under ~/.local/share. No unit and no autostart: that is a switch
-# in the settings window.
+# Installs live dictation for this user: the binary, the GGUF engine with its
+# libraries, the ONNX Runtime CPU library and, if given, the GigaAM-v4 model
+# under ~/.local/share/kwispr-live, plus the menu entry and its icon under
+# ~/.local/share. No unit and no autostart: that is a switch in the settings
+# window. Without MODEL_DIR the model is downloaded from the settings window.
 #
-#   scripts/setup-dev.sh MODEL_DIR
+#   scripts/setup-dev.sh [MODEL_DIR]
 #
 # ORT_TGZ=/path/to/onnxruntime-linux-x64-1.32.0.tgz skips the download.
 set -euo pipefail
 
-if [[ $# -ne 1 || $1 == -* ]]; then
+if [[ $# -gt 1 || ${1:-} == -* ]]; then
     sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0" >&2
     exit 2
 fi
-model=$(realpath -e -- "$1")
+model=
+[[ $# -eq 0 ]] || model=$(realpath -e -- "$1")
 dir=$(cd "$(dirname "$0")/.." && pwd)
 cache=${KWISPR_GPUI_CACHE:-$HOME/.cache/kwispr-rt-gpui}
 dest=$HOME/.local/share/kwispr-live
@@ -30,10 +32,14 @@ e9b0f5c91177cc880df1123a7138934b8bae28c9941b044dcaa46d55ff8a6393  rnnt_dynamic_e
 edbf6dea84cdf5fc769026db8ea2ed9cdb095c30b06d9543576d8e7b28596d30  rnnt_dynamic_stream_step.onnx
 '
 
-echo "checking the model in $model"
-(cd "$model" && sha256sum --check --quiet --strict <<<"${model_sums#$'\n'}")
+if [[ -n $model ]]; then
+    echo "checking the model in $model"
+    (cd "$model" && sha256sum --check --quiet --strict <<<"${model_sums#$'\n'}")
+fi
 
-"$dir/build-in-podman.sh"
+"$dir/build-in-podman.sh" build --release --locked
+# Separately, so that the app itself is built without the native libraries.
+"$dir/build-in-podman.sh" build --release --locked -p speech-core --features transcribe-cpp --bin kwispr-engine
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -45,15 +51,21 @@ fi
 echo "$ort_sha256  $tgz" | sha256sum --check --quiet --strict
 tar -xzf "$tgz" -C "$tmp" "$ort/lib/libonnxruntime.so.1.32.0"
 
-mkdir -p "$dest/bin" "$dest/lib" "$dest/model"
+mkdir -p "$dest/bin" "$dest/lib/engine" "$dest/model"
+install -m 755 "$cache/target/release/kwispr-engine" "$dest/bin/kwispr-engine"
+# Libraries of an earlier version must not stay behind: all of them are loaded as a set.
+rm -f "$dest"/lib/engine/*.so*
+install -m 644 "$cache/target/release/engine-lib/"* "$dest/lib/engine/"
 install -m 755 "$cache/target/release/kwispr-live" "$dest/bin/kwispr-live"
 install -m 644 "$tmp/$ort/lib/libonnxruntime.so.1.32.0" "$dest/lib/"
 ln -sfn libonnxruntime.so.1.32.0 "$dest/lib/libonnxruntime.so"
-while read -r _ name; do
-    [[ -n ${name:-} ]] || continue
-    # MODEL_DIR may be the installed model itself.
-    [[ $model/$name -ef $dest/model/$name ]] || install -m 644 "$model/$name" "$dest/model/$name"
-done <<<"$model_sums"
+if [[ -n $model ]]; then
+    while read -r _ name; do
+        [[ -n ${name:-} ]] || continue
+        # MODEL_DIR may be the installed model itself.
+        [[ $model/$name -ef $dest/model/$name ]] || install -m 644 "$model/$name" "$dest/model/$name"
+    done <<<"$model_sums"
+fi
 
 assets=$dir/live-dictation/assets
 share=${XDG_DATA_HOME:-$HOME/.local/share}

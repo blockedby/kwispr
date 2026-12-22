@@ -2,8 +2,9 @@
 
 Live dictation for KDE Plasma 6 Wayland. Hold a key and speak: the text grows in an overlay in
 the bottom right corner. Release the key: the cleaned text is pasted into the focused field.
-Recognition is local (GigaAM-v4, Russian). This is separate from `kwispr.sh` and KDE Whisper
-and changes nothing of theirs.
+Recognition is local. GigaAM-v4 (Russian) is the default; other models are downloaded and
+chosen in the settings window. This is separate from `kwispr.sh` and KDE Whisper and changes
+nothing of theirs; only the directory of GGUF models is shared.
 
 Needs `parec` and `pactl` (PulseAudio or PipeWire), `ydotool` with `ydotoold` listening on
 `/run/user/$UID/.ydotool_socket`, and KWin (KGlobalAccel, layer shell, `ext_data_control_v1`,
@@ -12,14 +13,16 @@ Needs `parec` and `pactl` (PulseAudio or PipeWire), `ydotool` with `ydotoold` li
 ## Install and run
 
 ```bash
-realtime/scripts/setup-dev.sh /path/to/gigaam-v4     # the int8 model directory
+realtime/scripts/setup-dev.sh                        # or with /path/to/gigaam-v4 to copy it
 ~/.local/share/kwispr-live/bin/kwispr-live           # tray icon and hotkey, logs to stderr
 ```
 
-The script checks the model by SHA-256, builds, downloads ONNX Runtime 1.32.0 (checked too;
-`ORT_TGZ=file` skips the download) and installs:
+The script builds, downloads ONNX Runtime 1.32.0 (checked by SHA-256; `ORT_TGZ=file` skips
+the download) and installs:
 
-- binary, ONNX Runtime, model and the font licence into `~/.local/share/kwispr-live`;
+- the app, `kwispr-engine` with its libraries (`lib/engine`, built from the sources vendored
+  in `rust-local-stt`), ONNX Runtime, the given model (checked by SHA-256) and the font licence
+  into `~/.local/share/kwispr-live`;
 - the menu entry `~/.local/share/applications/org.kwispr.Live.desktop` ("Kwispr Live") and
   its icon `~/.local/share/icons/hicolor/scalable/apps/kwispr-live.svg`.
 
@@ -27,7 +30,7 @@ It adds no systemd unit and no autostart. To remove everything:
 
 ```bash
 kwispr-live ctl quit
-rm -r ~/.local/share/kwispr-live
+rm -r ~/.local/share/kwispr-live          # GGUF models in ~/.local/share/kwispr/models stay
 rm -f ~/.local/share/applications/org.kwispr.Live.desktop \
       ~/.local/share/icons/hicolor/scalable/apps/kwispr-live.svg \
       ~/.config/autostart/org.kwispr.Live.desktop ~/.config/kwispr/live.toml
@@ -39,15 +42,48 @@ kwispr-live --settings      # run and show the settings window (the menu entry)
 kwispr-live --background    # run; do nothing if it already runs (autostart)
 kwispr-live ctl start|stop|toggle|cancel|settings|quit
 kwispr-live --print-config
-kwispr-live [--full-speed] --wav file.wav...         # 16 kHz mono PCM16, same pipeline
+kwispr-live [--full-speed] [--model ID] --wav file.wav...   # 16 kHz mono PCM16
 ```
+
+## Models
+
+The catalogue is `catalog.json`: GigaAM-v4 and every model of `models/local-stt-catalog.json`
+that knows Russian, pinned by revision and SHA-256.
+
+| Model | Text | Download | Runs on |
+| --- | --- | --- | --- |
+| GigaAM-v4 (default) | while speaking | 251 MB | processor |
+| Nemotron 3.5 Streaming | while speaking | 751 MB | GPU |
+| Voxtral Realtime | while speaking | 3.3 GB | GPU, about 6 GB of its memory |
+| Whisper large-v3-turbo, Qwen3-ASR 1.7B, Parakeet TDT v3, GigaAM-v3 e2e | after release | 0.3–1.5 GB | GPU |
+| twelve more under «Ещё модели» | after release | 46 MB–1.2 GB | GPU |
+
+- **Where.** GigaAM-v4 is in `~/.local/share/kwispr-live/model`; GGUF files are in
+  `~/.local/share/kwispr/models` (`KWISPR_MODEL_DIR`, `XDG_DATA_HOME`), as `kwispr-models.py`
+  keeps them, so each sees what the other installed. Files already there are only read; each
+  is hashed once. The ONNX and `ggml` models of older KWispr versions are a different format
+  and are not listed as installed.
+- **Downloading** starts only on a click, one at a time with a queue. It can be paused,
+  cancelled, and continued after a broken connection or a restart. A model is installed only
+  when every checksum matches. Proxy variables of the environment are used. GigaAM-v4 is
+  taken out of the APK of the public ParaSlov release by byte ranges.
+- **Removing** asks first, says if KDE Whisper is set to use the model, and is not offered
+  for the model in use.
+- **Switching** loads the new model while the old one works and swaps between dictations. If
+  both do not fit into the GPU's memory, the old one is unloaded first and the window says so.
+  If loading fails, the old one stays. The choice is remembered; if that model is gone at
+  start, GigaAM-v4 is used, else the models page opens.
+- **GPU.** GGUF models run in the child process `kwispr-engine` on the discrete GPU, else an
+  integrated one, else the processor. `KWISPR_ENGINE_DEVICE=cpu` keeps them on the processor.
+  Without Vulkan or the engine's libraries the app still starts and GigaAM-v4 works.
+- **After-release models** show a small panel: «Слушаю» with the waveform, then «Распознаю».
 
 ## Tray
 
 The icon is a sound wave before a text cursor: plain when ready, coral while recording,
 three dots while loading or finishing, an orange "!" on an error (details in the tooltip and
 the first menu line). Plasma colours it for light and dark panels. A left click opens the
-settings. The menu starts and finishes a dictation, cancels it, switches filler removal and
+settings. The menu starts and finishes a dictation, cancels it, switches the model, filler removal and
 profanity handling, opens the settings and quits.
 
 ## Settings window
@@ -62,10 +98,11 @@ and the arrows (menus, the tail slider) work everywhere.
   there and pasted nowhere.
 - Microphone (monitors of outputs are not listed) with a 5 s check that stores nothing;
   filler and profanity cleaning; paste method and recording tail; start at login.
+- «Модель»: the model in use and «Сменить», which slides to the models page. The arrow or Esc
+  returns.
 
-Every choice applies at once, or right after the running dictation, and is written to the
-config file, keeping comments and other keys. A file with an error is never overwritten; the
-window says so. Edits made by hand are read when the window is opened or focused again.
+Every choice applies at once, or right after the running dictation, and is saved. If the saved
+settings cannot be read, the window says so and offers to reset them, keeping a `.bak` copy.
 
 Captured keys need Ctrl, Alt or Meta unless they type nothing (`F1`..`F35`, `Pause`,
 `ScrollLock`, `Insert`, `Menu`, `Print`); the paste combinations and `Ctrl+.` are refused.
@@ -78,10 +115,11 @@ motion off). The stage stops 3 s after the window loses focus.
 
 ## Configuration
 
-`~/.config/kwispr/live.toml`, or `--config FILE`. The file is optional and so is every key.
-The settings window covers the common ones; `threads`, paths, `device`, `gpu_id` and
-`max_seconds` are set in the file only, and the model keys need a restart. `config.env` is
-never touched.
+For developers; the app never shows it to users. `~/.config/kwispr/live.toml`, or
+`--config FILE`. The file is optional and so is every key. `threads`, paths, `device`,
+`gpu_id` and `max_seconds` are set in the file only and need a restart. Edits are read when
+the window is opened or focused. `config.env` is never written; of it, only `KWISPR_MODEL` and
+`KWISPR_MEETING_MODEL` are read, to warn before removing a model.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -93,7 +131,10 @@ never touched.
 | `paste` | `"shift-insert"` | `"shift-insert"`, `"ctrl-v"`, `"ctrl-shift-v"` (terminals) or `"none"` (clipboard only). |
 | `fillers` | `true` | Remove filler words. |
 | `profanity` | `"off"` | `"off"`, `"remove"` or `"mask"`. |
-| `model_directory` | `~/.local/share/kwispr-live/model` | |
+| `model` | `"gigaam-v4"` | Catalogue id; the window sets it. |
+| `models_directory` | `~/.local/share/kwispr/models` | GGUF models. |
+| `engine` | `""` | `kwispr-engine`; empty is the one beside the app. |
+| `model_directory` | `~/.local/share/kwispr-live/model` | GigaAM-v4. |
 | `model_family` | `"gigaam-v4-rnnt"` | |
 | `ort_library` | `~/.local/share/kwispr-live/lib/libonnxruntime.so` | |
 | `threads` | `4` | 1..8, for the main network. |
@@ -131,10 +172,11 @@ never touched.
 
 ```bash
 cd realtime
-./build-in-podman.sh                                   # release build
-./build-in-podman.sh test --release
+./build-in-podman.sh                                   # release build of the app
+./build-in-podman.sh build --release -p speech-core --features transcribe-cpp --bin kwispr-engine
+./build-in-podman.sh test --release --features speech-core/transcribe-cpp
 ./build-in-podman.sh fmt --check
-./build-in-podman.sh clippy --all-targets -- -D warnings
+./build-in-podman.sh clippy --release --all-targets --features speech-core/transcribe-cpp -- -D warnings
 ```
 
 The cache is `~/.cache/kwispr-rt-gpui`; `IMAGE=` reuses an existing Arch image with Rust and
