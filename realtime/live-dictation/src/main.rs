@@ -3,6 +3,9 @@
 mod app;
 mod audio;
 mod autostart;
+// The settings page that will call it is being built apart; drop the allow with it.
+#[allow(dead_code)]
+mod clients;
 mod clipboard;
 mod compute;
 mod config;
