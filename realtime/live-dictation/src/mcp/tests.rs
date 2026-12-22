@@ -4,7 +4,9 @@ use std::{
 };
 
 use super::*;
-use crate::{http::Server, service::tests::rig};
+use std::{os::unix::net::UnixListener, path::PathBuf};
+
+use crate::{http::Private, service::tests::rig};
 
 struct Client {
     input: PipeWriter,
@@ -18,13 +20,11 @@ impl Drop for Client {
     }
 }
 
-/// A server whose config names `port`, without ffmpeg.
-fn client(name: &str, port: u16) -> Client {
+/// An MCP server without ffmpeg that looks for the app at `Client::socket`.
+fn client(name: &str) -> Client {
     let directory = std::env::temp_dir().join(format!("kwispr-mcp-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
-    let config = directory.join("live.toml");
-    std::fs::write(&config, format!("api_port = {port}\n")).unwrap();
-    let setup = Setup::without_ffmpeg(config);
+    let setup = Setup::without_ffmpeg(directory.join("app.sock"));
     let (requests, input) = pipe().unwrap();
     let (output, answers) = pipe().unwrap();
     std::thread::spawn(move || serve(BufReader::new(requests), Box::new(answers), setup));
@@ -36,6 +36,10 @@ fn client(name: &str, port: u16) -> Client {
 }
 
 impl Client {
+    fn socket(&self) -> PathBuf {
+        self.directory.join("app.sock")
+    }
+
     fn send(&mut self, line: impl std::fmt::Display) {
         writeln!(self.input, "{line}").unwrap();
     }
@@ -57,12 +61,6 @@ impl Client {
     }
 }
 
-/// A port nobody listens on.
-fn closed() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 fn recording(client: &Client, samples: usize) -> String {
     let path = client.directory.join("speech.wav");
     let mut file = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
@@ -77,7 +75,7 @@ fn recording(client: &Client, samples: usize) -> String {
 
 #[test]
 fn initialize_agrees_on_a_version() {
-    let mut client = client("versions", closed());
+    let mut client = client("versions");
     for (asked, agreed) in [
         ("2025-11-25", "2025-11-25"),
         ("2024-11-05", "2024-11-05"),
@@ -95,7 +93,7 @@ fn initialize_agrees_on_a_version() {
 
 #[test]
 fn the_modern_revision_needs_no_handshake() {
-    let mut client = client("modern", closed());
+    let mut client = client("modern");
     let meta = |version| json!({"_meta": {VERSION_KEY: version, CAPABILITIES_KEY: {}}});
     let found = client.ask("server/discover", meta(MODERN));
     assert_eq!(found["result"]["supportedVersions"], json!([MODERN]));
@@ -109,7 +107,7 @@ fn the_modern_revision_needs_no_handshake() {
 
 #[test]
 fn the_tools_are_listed_and_nothing_else_is_known() {
-    let mut client = client("list", closed());
+    let mut client = client("list");
     let listed = client.ask("tools/list", json!({}));
     let names: Vec<_> = listed["result"]["tools"]
         .as_array()
@@ -132,7 +130,7 @@ fn the_tools_are_listed_and_nothing_else_is_known() {
 
 #[test]
 fn bad_arguments_a_missing_file_and_a_closed_app_are_tool_errors() {
-    let mut client = client("errors", closed());
+    let mut client = client("errors");
     for (arguments, why) in [
         (json!({}), "required"),
         (json!({"path": 5}), "string"),
@@ -147,17 +145,14 @@ fn bad_arguments_a_missing_file_and_a_closed_app_are_tool_errors() {
     }
     let path = recording(&client, 100);
     let (text, failed) = client.call("transcribe_audio", json!({"path": path}));
-    assert!(
-        failed && text.contains("Доступ для других программ"),
-        "{text}"
-    );
+    assert!(failed && text.contains("«MCP для нейронок»"), "{text}");
 }
 
 #[test]
 fn a_long_recording_is_heard_whole_in_parts() {
     let rig = rig("mcp", Duration::from_secs(60));
-    let server = Server::start(0, rig.service.clone()).unwrap();
-    let mut client = client("call", server.port);
+    let mut client = client("call");
+    let _server = Private::start(&client.socket(), rig.service.clone()).unwrap();
     let (models, failed) = client.call("list_models", json!({}));
     assert!(
         !failed && models.contains("gigaam-v4 (default)"),
@@ -202,8 +197,8 @@ fn a_long_recording_is_heard_whole_in_parts() {
 #[test]
 fn a_cancelled_call_gets_no_answer() {
     // An app that is healthy and never answers with a text.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut client = client("cancel", listener.local_addr().unwrap().port());
+    let mut client = client("cancel");
+    let listener = UnixListener::bind(client.socket()).unwrap();
     let (asked, waiting) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut held = Vec::new();

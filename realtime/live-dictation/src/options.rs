@@ -19,6 +19,9 @@ pub enum Change {
     Refine(bool),
     /// Recognition for other programs.
     Api(bool),
+    ApiPort(u16),
+    /// Recognition for AI agents.
+    Mcp(bool),
     /// Where GGUF models run.
     Compute(String),
     /// The whole list of the user's words.
@@ -39,6 +42,8 @@ impl Change {
             Self::EnglishTerms(value) => config.english_terms = value,
             Self::Refine(value) => config.refine = value,
             Self::Api(value) => config.api = value,
+            Self::ApiPort(value) => config.api_port = value,
+            Self::Mcp(value) => config.mcp = value,
             Self::Compute(value) => config.compute = value,
             Self::Words(value) => config.words = value,
             Self::Model(value) => config.model = value,

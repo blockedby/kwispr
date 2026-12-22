@@ -197,6 +197,13 @@ impl Service {
         models
     }
 
+    /// The name of the model that answers a request now.
+    pub fn answers(&self) -> Option<String> {
+        let (config, store) = self.settings();
+        let id = self.default_id(&config, &store)?;
+        self.shared.catalog.get(&id).map(|m| m.name.clone())
+    }
+
     fn default_id(&self, config: &Config, store: &Store) -> Option<String> {
         [REFINER, &config.model]
             .into_iter()

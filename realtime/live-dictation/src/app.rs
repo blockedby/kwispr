@@ -282,7 +282,16 @@ impl Dictation {
         let busy = !self.machine.is_idle() || self.loading.is_some();
         self.service.follow(&self.options.active, busy);
         let wanted = &self.options.wanted;
-        self.access.keep(wanted.api, wanted.api_port, &self.service);
+        let socket = http::socket_path();
+        self.access.keep(
+            http::Wanted {
+                url: wanted.api,
+                port: wanted.api_port,
+                mcp: wanted.mcp,
+                socket: socket.as_deref(),
+            },
+            &self.service,
+        );
     }
 
     /// Moves the model to the newly chosen device. The second pass follows by itself:
@@ -487,6 +496,10 @@ impl Dictation {
             refine: self.refine_state.clone(),
             compute: self.compute.clone(),
             api_error: self.access.error(),
+            mcp_error: self.access.mcp_error(),
+            port_refused: self.access.refused(),
+            port_instead: self.access.free_instead(),
+            answers: self.service.answers(),
             runs_on: self.runs_on.clone(),
             note: self.note.clone(),
         }
@@ -557,6 +570,18 @@ impl Dictation {
         if matches!(change, Change::Device(_)) {
             self.stop_meter();
             self.meter_error = None;
+        }
+        match change {
+            // A port is remembered only once it can be had.
+            Change::ApiPort(port)
+                if !self
+                    .access
+                    .change_port(self.options.wanted.api, port, &self.service) =>
+            {
+                return;
+            }
+            Change::Api(_) => self.access.forget_refusal(),
+            _ => {}
         }
         let before = self.options.wanted.clone();
         change.apply(&mut self.options.wanted);

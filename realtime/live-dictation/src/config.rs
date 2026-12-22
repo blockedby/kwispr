@@ -74,6 +74,8 @@ pub struct Config {
     /// Other programs on this computer may recognize speech over HTTP.
     pub api: bool,
     pub api_port: u16,
+    /// AI agents may recognize speech in files, over a private socket.
+    pub mcp: bool,
     /// The user's own words; they apply whether or not the builtin terms do.
     pub words: Vec<OwnWord>,
 }
@@ -120,6 +122,7 @@ impl Default for Config {
             gpu_id: String::new(),
             api: false,
             api_port: 19660,
+            mcp: false,
             words: Vec::new(),
         }
     }
@@ -240,6 +243,12 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
     );
     change("refine", old.refine != new.refine, value(new.refine));
     change("api", old.api != new.api, value(new.api));
+    change(
+        "api_port",
+        old.api_port != new.api_port,
+        value(i64::from(new.api_port)),
+    );
+    change("mcp", old.mcp != new.mcp, value(new.mcp));
     change(
         "compute",
         old.compute != new.compute,
@@ -430,11 +439,16 @@ mod tests {
         let old = Config::load(&path).unwrap();
         assert!(old.english_terms && old.words.is_empty() && !old.refine);
         assert_eq!(old.compute, "");
-        assert_eq!((old.api, old.api_port), (false, 19660));
+        assert_eq!((old.api, old.api_port, old.mcp), (false, 19660, false));
+        // Who had the URL on keeps it; agents are asked about separately.
+        let had = Config::parse("api = true\napi_port = 80\n").unwrap();
+        assert_eq!((had.api, had.api_port, had.mcp), (true, 80, false));
         let new = Config {
             english_terms: false,
             refine: true,
             api: true,
+            api_port: 20000,
+            mcp: true,
             compute: "card|0000:01:00.0|ab|RTX".into(),
             words: vec![word("Vercel", &["версель", "весел"]), word("a \"b\"", &[])],
             ..old.clone()

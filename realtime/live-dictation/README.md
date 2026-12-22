@@ -201,9 +201,14 @@ and no context menu.
 
 ## Access for other programs
 
-The switch «Доступ для других программ» (off by default) opens an OpenAI-compatible API at
-`http://127.0.0.1:19660/v1`, on this computer only. It applies at once. `api_port` in the
-config file changes the port.
+The page «Доступ для программ», opened from the «Запуск» card (which shows what is on), has two
+independent switches, both off by default: the local URL and MCP for AI agents. Both apply at
+once.
+
+«Локальный URL» is an OpenAI-compatible API at `http://127.0.0.1:19660/v1`, on this computer
+only. The port can be changed on the page (1024–65535). A busy port is refused with a free one
+offered, and the old address keeps working; programs already set up need the new address. The
+page also shows which model answers.
 
 ```bash
 curl http://127.0.0.1:19660/v1/audio/transcriptions -F file=@speech.ogg -F response_format=text
@@ -238,9 +243,12 @@ with open("speech.wav", "rb") as audio:
 
 `kwispr-live mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on
 stdin and stdout, so that Claude Code, Codex, T3 Code and other agents can turn audio files
-into text. It is a client of the API above: the app must be running with «Доступ для других
-программ» on. It needs no display, loads no model, logs nothing and never starts the app or
-touches the microphone.
+into text. It is a client of the running app over a private socket,
+`$XDG_RUNTIME_DIR/kwispr-live-mcp.sock`, which only this user can open: «MCP для нейронок»
+must be on. The URL switch and port do not matter to it. It needs no display, loads no model,
+logs nothing and never starts the app or touches the microphone.
+
+The page copies both of the following with the real path of the running program.
 
 Claude Code:
 
@@ -273,7 +281,6 @@ Other clients, in their JSON config (write the full path, `~` is usually not exp
   short tool timeout (`tool_timeout_sec` in Codex) may need a longer one.
 - The protocol revisions 2024-11-05 to 2025-11-25 (with `initialize`) and 2026-07-28 are
   served.
-- `kwispr-live --config FILE mcp` takes the port from another config file.
 
 ## Configuration
 
@@ -298,6 +305,9 @@ the window is opened or focused. `config.env` is never written; of it, only `KWI
 | `model` | `"gigaam-v4"` | Catalogue id; the window sets it. |
 | `refine` | `false` | The [second pass](#second-pass). |
 | `compute` | `""` | [Where models run](#where-models-run); the window writes it. |
+| `api` | `false` | The local URL; the window writes it. |
+| `api_port` | `19660` | Its port; the window writes it. |
+| `mcp` | `false` | MCP for AI agents; the window writes it. |
 | `models_directory` | `~/.local/share/kwispr/models` | GGUF models. |
 | `engine` | `""` | `kwispr-engine`; empty is the one beside the app. |
 | `model_directory` | `~/.local/share/kwispr-live/model` | GigaAM-v4. |
