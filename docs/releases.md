@@ -71,7 +71,8 @@ image ID) stays in the workflow run artifacts for 7 days.
 
 ## What the packages install
 
-Both packages install system-wide under `/usr`:
+Both packages install system-wide under `/usr` (the Arch package also has
+[live dictation](#live-dictation-arch-package-only)):
 
 | Path | Purpose |
 |---|---|
@@ -93,6 +94,67 @@ PipeWire's Pulse server and `ydotool` (auto-paste) are optional/recommended.
 No models are bundled; each user downloads them into
 `~/.local/share/kwispr/models`.
 
+### Live dictation (Arch package only)
+
+[`kwispr-live`](../realtime/live-dictation/README.md), built from `realtime/` by
+[`packaging/arch/live.sh`](../packaging/arch/live.sh):
+
+| Path | Purpose |
+|---|---|
+| `/usr/bin/kwispr-live` | Link to the app |
+| `/usr/lib/kwispr/live/bin/` | `kwispr-live` and `kwispr-engine` |
+| `/usr/lib/kwispr/live/lib/engine/` | `libtranscribe` 0.6 and its `libggml*` CPU and Vulkan modules; separate from the 0.4 libraries in `local-stt/` |
+| `/usr/lib/kwispr/live/lib/libonnxruntime.so*` | ONNX Runtime 1.32.0, CPU; a `PKGBUILD` source pinned by URL and SHA-256 |
+| `/usr/share/applications/org.kwispr.Live.desktop`, `icons/…/kwispr-live.svg` | "Kwispr Live" menu entry and icon |
+| `/usr/share/licenses/kwispr/live/` | Licences and attributions: font, word list, ONNX Runtime, transcribe.cpp, ggml |
+
+It adds `wayland` and `libxkbcommon` to the dependencies. Optional ones:
+
+- **KDE Plasma 6.4 or newer on Wayland** (`kwin`). Without KWin's
+  `ext_data_control_v1` there is no clipboard, and no text can be delivered.
+- **`ydotool`**, to paste. It is optional as for `kwispr.sh`; without it the
+  overlay says «ydotool не установлен» and leaves the text in the clipboard.
+- A **Vulkan driver**, for the overlay and for models that run on the GPU.
+
+There is no Debian package of it: Debian 13 has KWin 6.3.6, which lacks
+`ext_data_control_v1`, and the workspace needs a newer Rust than the Debian
+builder's 1.90.0 (`ort` 1.92, `oo7` 1.95).
+
+No unit and no autostart are added. Each user, once:
+
+1. Starts **Kwispr Live** from the menu; autostart is a switch in its settings.
+2. Downloads a model in the settings window.
+3. Runs `systemctl --user enable --now ydotool.service`. `ydotoold` must listen
+   on `/run/user/$UID/.ydotool_socket` and may need access to `/dev/uinput`
+   (`./setup.sh` from a checkout sets both up).
+
+Models, settings (`~/.config/kwispr/live.toml`) and the optional NVIDIA
+component (`~/.local/share/kwispr-live/cuda`) stay in the user's directories and
+survive removing the package.
+
+#### Moving from a `setup-dev.sh` install
+
+A per-user install in `~/.local/share/kwispr-live` uses the same model and
+settings paths as the package, so nothing has to be downloaded again. While both
+are present, the per-user menu entry hides the packaged one and an existing
+autostart entry keeps starting the per-user program, but `kwispr-live` in a
+terminal is the packaged one. Only one copy runs at a time: starting the second
+opens the settings of the running one.
+
+To switch, quit the app (`kwispr-live ctl quit`), then remove only the programs:
+
+```bash
+rm -r ~/.local/share/kwispr-live/{bin,lib}
+rm -rf ~/.local/share/kwispr-live/previous
+rm ~/.local/share/applications/org.kwispr.Live.desktop \
+   ~/.local/share/icons/hicolor/scalable/apps/kwispr-live.svg
+rm -f ~/.config/autostart/org.kwispr.Live.desktop
+```
+
+Keep `model/`, `cuda/`, `verified.json` and `live.toml`. Start the app from the
+menu and switch autostart on again if it was on. If `live.toml` was edited by
+hand to set `ort_library` or `engine` to a per-user path, delete those lines.
+
 Build notes: the Debian builder installs a pinned Rust toolchain with rustup
 (1.90.0), because Debian 13's rustc 1.85 is older than the locked dependency
 graph requires (`ort` needs 1.88). The Rust build downloads crates and the ONNX
@@ -109,6 +171,7 @@ per-user steps `install.sh` performs are left to the user and the app:
 | Tray autostart | Start **KDE Whisper** from the app menu; enable login start in *System Settings → Autostart* or `cp /usr/share/applications/org.kwispr.KdeWhisper.desktop ~/.config/autostart/`. Nothing is autostarted system-wide. |
 | Local STT unit | Shipped in `/usr/lib/systemd/user`; opt in with `systemctl --user enable --now kwispr-local-stt.service`. Defaults to `127.0.0.1:19650`; choose the local backend and a model in Settings, or `kwispr models download <slug>`. |
 | Global shortcut | Registered by the tray through KGlobalAccel once it runs (or bind `kwispr toggle`). |
+| Live dictation | See [above](#live-dictation-arch-package-only). |
 | `ydotool`/uinput setup | Still via `./setup.sh` from a checkout, or your distribution's ydotool package. |
 
 Settings, models and the recording cache are per-user and are not removed

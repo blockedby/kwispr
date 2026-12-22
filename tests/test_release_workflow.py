@@ -386,5 +386,14 @@ class WorkflowWiringTest(unittest.TestCase):
         self.assertIn('tests/test_release_workflow.py', covered)
 
 
+class LivePackagingTests(unittest.TestCase):
+    def test_arch_package_pins_the_same_onnx_runtime_as_the_dev_setup(self):
+        setup = (ROOT / 'realtime/scripts/setup-dev.sh').read_text()
+        package = (ROOT / 'packaging/arch/PKGBUILD.in').read_text()
+        for pattern in (r'onnxruntime-linux-x64-[0-9.]+[0-9]', r'\b[0-9a-f]{64}\b'):
+            pinned = re.findall(pattern, setup)
+            self.assertIn(re.findall(pattern, package)[-1], pinned)
+
+
 if __name__ == '__main__':
     unittest.main()

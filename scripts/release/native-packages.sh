@@ -122,7 +122,8 @@ if [[ $distro == arch ]]; then
     python /tmp/kwispr-test/installed-test.py "$2" pacman
     pacman -U --noconfirm --disable-download-timeout "/tmp/kwispr-test/$1"
     pacman -R --noconfirm kwispr
-    test ! -e /usr/share/kwispr && test ! -e /usr/lib/kwispr && test ! -e /usr/bin/kwispr' _ "$package" "$version"
+    test ! -e /usr/share/kwispr && test ! -e /usr/lib/kwispr && test ! -e /usr/bin/kwispr
+    test ! -L /usr/bin/kwispr-live && test ! -e /usr/share/applications/org.kwispr.Live.desktop' _ "$package" "$version"
 else
   "$engine" exec -e DEBIAN_FRONTEND=noninteractive "$name-runtime" bash -c 'set -Eeuo pipefail
     apt-get update
