@@ -54,18 +54,26 @@ use models::{Look, faded_end, page_header};
 const TITLE: &str = "Настройки диктовки";
 /// The visible panel.
 const WIDTH: f32 = 720.;
-const HEIGHT: f32 = 872.;
+const HEIGHT: f32 = 896.;
 const MIN_WIDTH: f32 = 700.;
 const MIN_HEIGHT: f32 = 480.;
 /// The invisible margin around it that holds the shadow and the resize edges.
 const SHADOW: f32 = 24.;
 const RADIUS: f32 = 16.;
 const EDGE: f32 = 8.;
+// The grid every page keeps to. The main view has two columns: `SIDE` from the edges,
+// `GAP` apart, with `CARD_PADDING` inside a card.
 const SIDE: f32 = 16.;
 const GAP: f32 = 12.;
 const CARD_PADDING: f32 = 14.;
+/// The pitch of the rows in a card; a control is centred in its row.
+const ROW: f32 = 40.;
+/// How far the box of a text-only button hangs past an edge, so that its words end on it.
+const QUIET_INSET: f32 = 12.;
+/// Between the title of a card and its first row.
+const TITLE_GAP: f32 = 6.;
 const DELAY_STEP: u64 = 50;
-/// The height of a button.
+/// The height of a button, a dropdown, a pill, a slider.
 const BUTTON_HEIGHT: f32 = 36.;
 const DELAY_MAX: u64 = 1000;
 /// Bars of the microphone check.
@@ -781,8 +789,8 @@ impl Settings {
         div()
             .h(px(42.))
             .flex_shrink_0()
-            .pl(px(SIDE + 4.))
-            .pr(px(8.))
+            .pl(px(SIDE + CARD_PADDING))
+            .pr(px(SIDE))
             .flex()
             .items_center()
             .justify_between()
@@ -984,14 +992,15 @@ impl Settings {
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.banner(colors, cx));
         let warned = !rows.is_empty();
-        rows.push(self.stage(warned, inner, colors, window, cx));
+        rows.push(self.stage(warned, inner, column, colors, window, cx));
+        rows.push(self.files_card(colors, cx));
         rows.push(self.groups(column, colors, cx));
         rows.push(self.model_surface(colors, cx));
 
         // A soft light behind the key: the shadow of a small disc.
         let glow = div()
             .absolute()
-            .left(px(SIDE + stage::KEYS_WIDTH / 2. - 30.))
+            .left(px(SIDE + column / 2. - 30.))
             .top(px(44.))
             .size(px(60.))
             .rounded(px(30.))

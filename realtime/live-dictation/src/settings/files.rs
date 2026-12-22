@@ -293,10 +293,10 @@ impl Settings {
     ) -> gpui::Stateful<gpui::Div> {
         let running = (self.state.files.iter()).find(|i| i.state == FileState::Running);
         let waiting = (self.state.files.iter()).any(Item::active);
-        let label = match running.and_then(Item::percent) {
-            Some(percent) => format!("Идёт: {percent} %  ›"),
-            None if waiting => "В очереди  ›".into(),
-            None => "Расшифровать…  ›".into(),
+        let label = if running.is_some() || waiting {
+            "Очередь  ›"
+        } else {
+            "Расшифровать…  ›"
         };
         self.button(
             "files-open".into(),
@@ -306,7 +306,48 @@ impl Settings {
             cx,
             |this, window, cx| this.show_page(Some(Sub::Files), window, cx),
         )
-        .h(px(36.))
+    }
+
+    /// The second thing the program does, on the main page: the way to the page of
+    /// files, how far the queue is, and a place to drop files on.
+    pub(super) fn files_card(&mut self, colors: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let queue = summary(&self.state.files);
+        let running = queue.is_some();
+        let line =
+            queue.unwrap_or_else(|| "Перетащите сюда записи, голосовые или ролики".to_string());
+        let button = self.files_button(colors, cx);
+        let card = div()
+            .rounded(px(14.))
+            .bg(colors.surface)
+            .px(px(CARD_PADDING))
+            .py(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Аудио и видео в текст"),
+                    )
+                    .child(muted(colors, line).when(running, |d| d.text_color(colors.accent_text))),
+            )
+            .child(button)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.show_page(Some(Sub::Files), window, cx);
+                this.file(FileAction::Add(paths.paths().to_vec()));
+            }))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(faded(colors.coral, 0.12)));
+        div()
+            .px(px(SIDE))
+            .pb(px(GAP))
+            .child(card)
+            .into_any_element()
     }
 
     pub(super) fn files_page(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -632,7 +673,8 @@ impl Settings {
         let drop = div()
             .mx(px(SIDE))
             .mb(px(8.))
-            .px(px(CARD_PADDING))
+            // Its border takes one pixel of the padding.
+            .px(px(CARD_PADDING - 1.))
             .rounded(px(14.))
             .border_1()
             .border_dashed()
@@ -742,7 +784,12 @@ impl Settings {
                 ));
             }
         }
-        let mut buttons = div().flex().flex_shrink_0().gap(px(4.));
+        let mut buttons = div()
+            .flex()
+            .flex_shrink_0()
+            .gap(px(4.))
+            // The last one is text only.
+            .mr(px(-QUIET_INSET));
         if !item.phrases.is_empty() {
             let (label, look) = if item.state == FileState::Done {
                 ("Открыть текст", Look::Plain)

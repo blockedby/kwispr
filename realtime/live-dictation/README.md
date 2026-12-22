@@ -270,7 +270,7 @@ in for `kwispr`.
 
 ## Access for other programs
 
-The page «Доступ для программ», opened from the «Запуск» card (which shows what is on), has two
+The page «Доступ для программ», opened from the «Приложение» card (which shows what is on), has two
 independent switches, both off by default: the local URL and MCP for AI agents. Both apply at
 once.
 
