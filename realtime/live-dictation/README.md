@@ -20,8 +20,8 @@ realtime/scripts/setup-dev.sh                        # or with /path/to/gigaam-v
 The script builds, downloads ONNX Runtime 1.32.0 (checked by SHA-256; `ORT_TGZ=file` skips
 the download) and installs:
 
-- the app, `kwispr-engine` with its libraries (`lib/engine`, built from the sources vendored
-  in `rust-local-stt`), ONNX Runtime, the given model (checked by SHA-256) and the font licence
+- the app, `kwispr-engine` with its libraries (`lib/engine`, built from the
+  crates.io `transcribe-cpp` 0.6.0), ONNX Runtime, the given model (checked by SHA-256) and the font licence
   into `~/.local/share/kwispr-live`;
 - the menu entry `~/.local/share/applications/org.kwispr.Live.desktop` ("Kwispr Live") and
   its icon `~/.local/share/icons/hicolor/scalable/apps/kwispr-live.svg`.

@@ -126,6 +126,7 @@ impl CppSession {
                 Backend::Auto
             },
             device: Some(device.clone()),
+            ..Default::default()
         };
         let model = Model::load_with(Path::new(&request.model), &options).map_err(model_error)?;
         let capabilities = model.capabilities().map_err(model_error)?;
