@@ -281,9 +281,20 @@ impl Access {
         {
             return false;
         }
-        self.server = None;
+        // Reopening the port for the other mode or a new key.
+        let reopening = self.server.take().is_some_and(|s| s.port == port);
         self.failed = None;
-        match Server::start(port, key, service.clone()) {
+        let mut started = Server::start(port, key, service.clone());
+        // A process started meanwhile holds a copy of the old socket until its `exec`.
+        for _ in 0..50 {
+            let busy = |e: &io::Error| e.kind() == io::ErrorKind::AddrInUse;
+            if !reopening || !started.as_ref().is_err_and(busy) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            started = Server::start(port, key, service.clone());
+        }
+        match started {
             Ok(server) => {
                 let network = if lan {
                     ", and on the local network"
