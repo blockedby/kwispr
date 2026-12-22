@@ -11,6 +11,7 @@ pub mod device;
 pub mod gigaam;
 pub mod publication;
 pub mod remote;
+pub mod voice;
 pub mod wire;
 
 use std::path::PathBuf;

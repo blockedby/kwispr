@@ -7,6 +7,7 @@ pub mod speakers;
 #[cfg(test)]
 mod tests;
 pub mod text;
+pub mod voices;
 
 use std::{
     path::PathBuf,
@@ -23,6 +24,7 @@ use crate::{
 use media::{Decoder, Tools};
 use std::ops::Range;
 use text::{Phrase, Written};
+use voices::{Embedder, Prints, Stretches, Voices};
 
 const RATE: u64 = speech_core::SAMPLE_RATE as u64;
 /// An estimate is shown after this much work.
@@ -62,6 +64,12 @@ pub struct Item {
     pub remaining: Option<Duration>,
     /// What speakers 1, 2, … are called; empty until a name is typed.
     pub names: Arc<Vec<String>>,
+    /// The speakers whose name was told by their voice.
+    pub recognized: Vec<u32>,
+    /// The speakers whose voice was remembered from this file.
+    pub remembered: Vec<u32>,
+    /// The voice of speakers 1, 2, …; only in memory.
+    heard: Arc<Vec<Stretches>>,
     /// Why the text is not split by speaker, though that was asked for.
     pub unsplit: Option<String>,
     /// The speakers are being settled, after the last word.
@@ -85,6 +93,32 @@ impl PartialEq for Item {
 }
 
 impl Item {
+    /// Whether there is enough of this speaker's voice to remember it.
+    pub fn can_remember(&self, speaker: u32) -> bool {
+        !self.voice(speaker).0.is_empty()
+    }
+
+    /// The prints from what is still theirs.
+    fn voice(&self, speaker: u32) -> Prints {
+        let Some(heard) = (speaker as usize)
+            .checked_sub(1)
+            .and_then(|i| self.heard.get(i))
+        else {
+            return Prints::default();
+        };
+        let theirs = |at: u64| {
+            (self.phrases.iter())
+                .find(|p| p.start_ms <= at && at < p.end_ms)
+                .is_none_or(|p| p.speaker == Some(speaker))
+        };
+        Prints(
+            (heard.0.iter())
+                .filter(|(a, b, _)| theirs((a + b) / 2))
+                .map(|(_, _, print)| print.clone())
+                .collect(),
+        )
+    }
+
     pub fn active(&self) -> bool {
         matches!(self.state, State::Reading | State::Waiting | State::Running)
     }
@@ -109,6 +143,9 @@ struct Shared {
     /// Where results are saved.
     root: PathBuf,
     diarizer: speakers::Loader,
+    voices: Voices,
+    /// Whose voices are remembered.
+    known: Mutex<Vec<String>>,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -150,6 +187,7 @@ impl Queue {
         tools: Tools,
         root: PathBuf,
         diarizer: speakers::Loader,
+        voices: Voices,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -159,6 +197,8 @@ impl Queue {
             tools,
             root,
             diarizer,
+            known: Mutex::new(voices.store.names()),
+            voices,
             changed: Box::new(changed),
         });
         let worker = shared.clone();
@@ -197,6 +237,9 @@ impl Queue {
                 warning: None,
                 remaining: None,
                 names: Arc::default(),
+                recognized: Vec::new(),
+                remembered: Vec::new(),
+                heard: Arc::default(),
                 unsplit: None,
                 splitting: false,
                 words: Arc::default(),
@@ -210,6 +253,10 @@ impl Queue {
         (self.shared.changed)();
         let shared = self.shared.clone();
         std::thread::spawn(move || {
+            if is_transcript(&path) {
+                reopen(&shared, id, &path);
+                return;
+            }
             let info = media::probe(&shared.tools, &path);
             shared.edit(id, Some(0), |item| match info {
                 Ok(info) => {
@@ -277,7 +324,9 @@ impl Queue {
     }
 
     /// Names a speaker. Two of one name are one person.
-    pub fn rename(&self, id: u64, speaker: u32, name: &str) {
+    /// Returns the number they have now.
+    pub fn rename(&self, id: u64, speaker: u32, name: &str) -> u32 {
+        let mut now = speaker;
         let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
         self.shared.edit(id, None, |item| {
             let Some(index) = (speaker as usize).checked_sub(1) else {
@@ -287,6 +336,18 @@ impl Queue {
                 .find(|(i, n)| *i != index && n.to_lowercase() == name.to_lowercase())
                 .filter(|_| !name.is_empty())
                 .map(|(i, _)| i as u32 + 1);
+            // Typed or taken back: no longer the voice's guess.
+            item.recognized.retain(|&s| s != speaker);
+            if let Some(other) = same {
+                now = other;
+                let heard = Arc::make_mut(&mut item.heard);
+                heard.resize(
+                    heard.len().max(speaker.max(other) as usize),
+                    Stretches::default(),
+                );
+                let moved = std::mem::take(&mut heard[index]);
+                heard[other as usize - 1].0.extend(moved.0);
+            }
             let names = Arc::make_mut(&mut item.names);
             names.resize(names.len().max(speaker as usize), String::new());
             match same {
@@ -302,6 +363,66 @@ impl Queue {
             }
         });
         self.resave(id);
+        now
+    }
+
+    /// Remembers the voice of a named speaker for later files. Only ever on request.
+    pub fn remember(&self, id: u64, speaker: u32) {
+        let Some(item) = self.items().into_iter().find(|i| i.id == id) else {
+            return;
+        };
+        let name = (speaker as usize)
+            .checked_sub(1)
+            .and_then(|i| item.names.get(i))
+            .filter(|n| !n.is_empty());
+        let (Some(name), prints) = (name, item.voice(speaker)) else {
+            return;
+        };
+        if prints.0.is_empty() {
+            return;
+        }
+        let kept = self.shared.voices.store.remember(name, &prints);
+        self.known_changed();
+        self.shared.edit(id, None, |item| match kept {
+            Ok(()) => item.remembered.push(speaker),
+            Err(error) => {
+                log::warn!("voice not kept: {error}");
+                item.warning = Some(format!("Голос не запомнен ({error})"));
+            }
+        });
+    }
+
+    /// Whose voices are remembered.
+    pub fn voices(&self) -> Vec<String> {
+        self.shared
+            .known
+            .lock()
+            .expect("no panic while holding it")
+            .clone()
+    }
+
+    /// Forgets one voice, or all of them.
+    pub fn forget(&self, name: Option<&str>) {
+        let store = &self.shared.voices.store;
+        let done = match name {
+            Some(name) => store.forget(name),
+            None => store.forget_all(),
+        };
+        if let Err(error) = done {
+            log::warn!("voice not forgotten: {error}");
+        }
+        self.known_changed();
+        // What was shown as remembered may not be any longer.
+        for item in &mut self.shared.lock().list {
+            item.remembered.clear();
+            item.revision += 1;
+        }
+        (self.shared.changed)();
+    }
+
+    fn known_changed(&self) {
+        let names = self.shared.voices.store.names();
+        *self.shared.known.lock().expect("no panic while holding it") = names;
     }
 
     /// Gives some phrases to another speaker.
@@ -330,6 +451,91 @@ impl Queue {
     fn save(&self, id: u64, run: u64) {
         save(&self.shared, id, run);
     }
+}
+
+fn is_transcript(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("transcript") && n.ends_with(".json"))
+}
+
+/// Shows a saved result again; its names stay editable.
+fn reopen(shared: &Shared, id: u64, path: &std::path::Path) {
+    let saved = text::load(path, &Vocabulary::new(&shared.service.config()));
+    shared.edit(id, Some(0), |item| {
+        let Some(saved) = saved else {
+            item.state = State::Failed("Это не сохранённая расшифровка.".into());
+            return;
+        };
+        let end = saved.phrases.iter().map(|p| p.end_ms).max().unwrap_or(0);
+        item.name = saved.title;
+        item.model = Some(saved.model).filter(|m| m != "default");
+        item.phrases = Arc::new(saved.phrases);
+        item.names = Arc::new(saved.names);
+        item.written = saved.written;
+        item.folder = path.parent().map(Into::into);
+        item.duration_ms = Some(end);
+        item.done_ms = end;
+        item.state = State::Done;
+    });
+}
+
+/// The voice of every speaker in `ids`, from a second pass over the sound. Empty if it
+/// could not be had.
+fn voices_of(
+    shared: &Shared,
+    item: &Item,
+    embedder: &mut dyn Embedder,
+    turns: &[speech_core::Turn],
+    ids: &[u32],
+) -> Vec<Stretches> {
+    let mut stretches: Vec<(u64, u64, usize)> = (ids.iter().enumerate())
+        .flat_map(|(n, &id)| {
+            voices::clean(turns, id)
+                .into_iter()
+                .map(move |(a, b)| (a, b, n))
+        })
+        .collect();
+    stretches.sort_unstable();
+    let mut heard = vec![Stretches::default(); ids.len()];
+    let failed = |why: &str| log::warn!("voices: {why}");
+    let mut decoder = match Decoder::open(&shared.tools.ffmpeg, &item.path, item.track) {
+        Ok(decoder) => decoder,
+        Err(error) => {
+            failed(error.message());
+            return heard;
+        }
+    };
+    // `buffer` begins at sample `base`.
+    let (mut buffer, mut base) = (Vec::new(), 0);
+    for (start, end, n) in stretches {
+        let (from, to) = ((start * RATE / 1000) as usize, (end * RATE / 1000) as usize);
+        loop {
+            let past = from.saturating_sub(base).min(buffer.len());
+            buffer.drain(..past);
+            base += past;
+            if base + buffer.len() >= to {
+                break;
+            }
+            let cancelled =
+                !(shared.lock().list.iter()).any(|i| i.id == item.id && i.run == item.run);
+            match decoder.read(&mut buffer, PIECE) {
+                Ok(got) if got > 0 && !cancelled => {}
+                _ => break,
+            }
+        }
+        if base != from {
+            break;
+        }
+        let length = (to - from).min(buffer.len());
+        shared.service.wait_for_dictation();
+        match embedder.embed(&buffer[..length]) {
+            Ok(print) => heard[n].0.push((start, end, print)),
+            // The last stretch may have come out short.
+            Err(error) => failed(&error),
+        }
+    }
+    heard
 }
 
 fn save(shared: &Shared, id: u64, run: u64) {
@@ -542,16 +748,43 @@ fn transcribe(shared: &Shared, id: u64, run: u64) -> Result<bool, String> {
             Err(error) => why = Some(unsplit(error)),
         }
     }
+    let Some(item) = current() else {
+        return Ok(false);
+    };
+    let count = Some(config.file_people).filter(|&n| n > 0);
+    let said = turns
+        .as_ref()
+        .map(|turns| speakers::assign(&item.words, turns, count));
+    let mut heard = Vec::new();
+    let mut names = Vec::new();
+    if let (Some(turns), Some(said)) = (&turns, &said)
+        && !said.ids.is_empty()
+        && let Some(mut embedder) = (shared.voices.loader)(&config)
+    {
+        heard = voices_of(shared, &item, embedder.as_mut(), turns, &said.ids);
+        let prints: Vec<Prints> = (heard.iter())
+            .map(|s| Prints(s.0.iter().map(|(_, _, p)| p.clone()).collect()))
+            .collect();
+        names = shared.voices.store.recognize(&prints);
+    }
     shared.edit(id, Some(run), |item| {
         item.splitting = false;
         item.unsplit = why;
-        if let Some(turns) = turns {
-            let count = Some(config.file_people).filter(|&n| n > 0);
-            let said = speakers::assign(&item.words, &turns, count);
+        if let Some(said) = said {
             let mut phrases = Vec::new();
             text::extend_speaking(&mut phrases, &item.words, &said.words);
             item.phrases = Arc::new(phrases);
-            item.names = Arc::default();
+            item.recognized = (1..)
+                .zip(&names)
+                .filter_map(|(n, name)| name.is_some().then_some(n))
+                .collect();
+            item.remembered.clear();
+            item.heard = Arc::new(heard);
+            item.names = Arc::new(if item.recognized.is_empty() {
+                Vec::new()
+            } else {
+                names.into_iter().map(Option::unwrap_or_default).collect()
+            });
         }
         // A file cut short ends well before what its header promises.
         let short = item

@@ -11,7 +11,7 @@ use std::{path::PathBuf, sync::mpsc};
 use speech_core::{Device, ModelDescription, wire};
 
 use crate::{config::Config, cuda::Cuda};
-use catalog::{Catalog, DEFAULT, DIARIZER, Group, Kind, Model};
+use catalog::{Catalog, DEFAULT, DIARIZER, Group, Kind, Model, VOICES};
 use download::{Downloads, Progress};
 use store::{Presence, Store};
 
@@ -332,7 +332,16 @@ impl Library {
 
     /// The helper that tells speakers apart.
     pub fn diarizer(&self) -> Option<Row> {
-        let index = self.index(DIARIZER)?;
+        self.helper(DIARIZER)
+    }
+
+    /// The helper that knows voices.
+    pub fn voice_model(&self) -> Option<Row> {
+        self.helper(VOICES)
+    }
+
+    fn helper(&self, id: &str) -> Option<Row> {
+        let index = self.index(id)?;
         Some(self.row(self.at(index), &self.status[index]))
     }
 

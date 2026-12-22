@@ -13,6 +13,8 @@ pub const REFINER: &str = "gigaam-v4-e2e-rnnt";
 pub const DEFAULT: &str = "gigaam-v4";
 /// Tells who speaks in a file; a helper, not a model to dictate with.
 pub const DIARIZER: &str = "nemotron-3-diarization";
+/// The voice prints by which known people are told; an ONNX file, loaded by the app itself.
+pub const VOICES: &str = "redimnet2-b3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]

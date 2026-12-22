@@ -101,7 +101,7 @@ fn environment() -> Result<&'static Environment> {
     Ok(*slot.insert(Box::leak(Box::new(environment))))
 }
 
-fn open(
+pub(crate) fn open(
     path: &Path,
     threads: usize,
     cuda: Option<i32>,

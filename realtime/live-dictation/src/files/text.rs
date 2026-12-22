@@ -301,6 +301,63 @@ fn free<T>(
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
+/// A result read back from its `transcript.json`.
+pub struct Saved {
+    pub title: String,
+    pub model: String,
+    pub phrases: Vec<Phrase>,
+    pub names: Vec<String>,
+    /// The files beside it, as they were written if nobody changed them.
+    pub written: Vec<Written>,
+}
+
+/// `None` if this is not a result of ours.
+pub fn load(path: &Path, vocabulary: &Vocabulary) -> Option<Saved> {
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let mut names: Vec<String> = Vec::new();
+    let mut phrases = Vec::new();
+    for segment in value["segments"].as_array()? {
+        // Far more people than any recording has: a broken file.
+        let speaker = segment["speaker"]
+            .as_u64()
+            .filter(|&s| (1..=999).contains(&s));
+        let speaker = speaker.map(|s| s as u32);
+        if let (Some(number), Some(name)) = (speaker, segment["speaker_name"].as_str())
+            && name != label(&[], number)
+        {
+            names.resize(names.len().max(number as usize), String::new());
+            names[number as usize - 1] = name.into();
+        }
+        phrases.push(Phrase {
+            start_ms: segment["start_ms"].as_u64()?,
+            end_ms: segment["end_ms"].as_u64()?,
+            text: segment["text"].as_str()?.into(),
+            speaker,
+        });
+    }
+    let title = value["source"].as_str()?.to_owned();
+    let model = value["model"].as_str()?.to_owned();
+    let folder = path.parent()?;
+    let written = outputs(&title, &model, &phrases, &names, vocabulary)
+        .into_iter()
+        .map(|(name, content)| Written {
+            path: if name.ends_with(".json") {
+                path.to_owned()
+            } else {
+                folder.join(name)
+            },
+            content,
+        })
+        .collect();
+    Some(Saved {
+        title,
+        model,
+        phrases,
+        names,
+        written,
+    })
+}
+
 /// Writes a new file at `wanted` or beside it; nothing that exists is replaced.
 pub fn write_new(wanted: &Path, content: &str) -> io::Result<PathBuf> {
     let parent = wanted.parent().unwrap_or(Path::new("."));

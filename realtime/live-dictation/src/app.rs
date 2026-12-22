@@ -27,7 +27,7 @@ use crate::{
     hotkey, http, lan,
     models::{
         self, Library, Report,
-        catalog::{Catalog, DEFAULT, DIARIZER, Kind, REFINER},
+        catalog::{Catalog, DEFAULT, DIARIZER, Kind, REFINER, VOICES},
         download,
     },
     options::{Change, Options},
@@ -574,6 +574,8 @@ impl Dictation {
             tried: self.tried.clone(),
             models: self.library.rows(),
             diarizer: self.library.diarizer(),
+            voice_model: self.library.voice_model(),
+            voices: self.files.voices(),
             model: self.model.clone(),
             loading: self.loading.clone(),
             notice: self.notice.clone(),
@@ -941,7 +943,9 @@ impl Dictation {
     fn report(&mut self, report: Report) {
         let finished = match &report {
             // A helper recognizes nothing and is never taken as the model.
-            Report::Progress(id, download::Progress::Done) if id != DIARIZER => Some(id.clone()),
+            Report::Progress(id, download::Progress::Done) if id != DIARIZER && id != VOICES => {
+                Some(id.clone())
+            }
             _ => None,
         };
         if let Report::Progress(id, download::Progress::Failed(message)) = &report {
@@ -1445,7 +1449,13 @@ impl Dictation {
                 FileAction::Cancel(id) => self.files.cancel(id),
                 FileAction::Retry(id) => self.files.retry(id),
                 FileAction::Remove(id) => self.files.remove(id),
-                FileAction::Rename(id, speaker, name) => self.files.rename(id, speaker, &name),
+                FileAction::Rename(id, speaker, name, remember) => {
+                    let speaker = self.files.rename(id, speaker, &name);
+                    if remember {
+                        self.files.remember(id, speaker);
+                    }
+                }
+                FileAction::Forget(name) => self.files.forget(name.as_deref()),
                 FileAction::Move(id, phrases, speaker) => self.files.assign(id, phrases, speaker),
             },
             Event::FilesChanged => {}
@@ -1642,6 +1652,10 @@ pub fn run(
         Tools::default(),
         documents.join("Kwispr/Transcriptions"),
         files::speakers::engine(Catalog::load(), config.engine()),
+        files::voices::Voices {
+            store: files::voices::Store::new(files::voices::Store::default_path()),
+            loader: files::voices::engine(Catalog::load()),
+        },
         move || {
             let _ = results.unbounded_send(Event::FilesChanged);
         },

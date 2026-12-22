@@ -108,6 +108,9 @@ pub struct State {
     pub models: Vec<Row>,
     /// The model that tells speakers apart.
     pub diarizer: Option<Row>,
+    pub voice_model: Option<Row>,
+    /// Whose voices are remembered.
+    pub voices: Vec<String>,
     /// The model that recognizes now.
     pub model: Option<String>,
     /// A model being loaded into memory.

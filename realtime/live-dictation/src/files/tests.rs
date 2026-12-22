@@ -64,6 +64,20 @@ impl speakers::Diarizer for Heard {
     }
 }
 
+/// Tells the first ten seconds from the rest: they are the first two stretches asked about.
+struct Voice(u32);
+
+impl voices::Embedder for Voice {
+    fn embed(&mut self, _: &[f32]) -> Result<Vec<f32>, String> {
+        self.0 += 1;
+        Ok(if self.0 <= 2 {
+            vec![1., 0.]
+        } else {
+            vec![0., 1.]
+        })
+    }
+}
+
 struct Setup {
     rig: crate::service::tests::Rig,
     queue: Queue,
@@ -88,6 +102,10 @@ impl Setup {
                         Err("модель не скачана".into())
                     }
                 })
+            },
+            Voices {
+                store: voices::Store::new(rig.directory.join("voices.json")),
+                loader: Box::new(|_| Some(Box::new(Voice(0)) as Box<dyn voices::Embedder>)),
             },
             || {},
         );
@@ -250,4 +268,63 @@ fn speakers_are_named_merged_and_moved_in_the_saved_text() {
     setup.queue.rename(id, 2, "катя");
     assert!(item().phrases.iter().all(|p| p.speaker == Some(1)));
     assert!(!saved().contains("Говорящий"), "{}", saved());
+}
+
+#[test]
+fn a_voice_is_kept_on_request_told_later_and_can_be_taken_back() {
+    let setup = Setup::new("voices");
+    setup.model.store(true, Ordering::SeqCst);
+    setup.split();
+    let first = setup.add("a.ogg", 45);
+    setup.wait(first, State::Done);
+    let kept = setup.rig.directory.join("voices.json");
+    let item = |id| {
+        setup
+            .queue
+            .items()
+            .into_iter()
+            .find(|i| i.id == id)
+            .unwrap()
+    };
+    // Naming alone keeps nothing.
+    setup.queue.rename(first, 1, "Катя");
+    assert!(!kept.exists());
+    assert!(item(first).can_remember(1));
+    setup.queue.remember(first, 1);
+    assert_eq!(setup.queue.voices(), ["Катя"]);
+    assert_eq!(item(first).remembered, [1]);
+
+    let second = setup.add("b.ogg", 45);
+    let folder = setup.wait(second, State::Done).folder.unwrap();
+    assert_eq!(item(second).recognized, [1]);
+    assert_eq!(*item(second).names, ["Катя", ""]);
+    let saved = fs::read_to_string(folder.join("transcript.json")).unwrap();
+    assert!(saved.contains("Катя") && !saved.contains("1.0"), "{saved}");
+
+    // «Это не Катя» clears the name here and leaves the voice as it was.
+    let before = fs::read(&kept).unwrap();
+    setup.queue.rename(second, 1, "");
+    assert!(item(second).recognized.is_empty());
+    assert!(
+        !fs::read_to_string(folder.join("transcript.txt"))
+            .unwrap()
+            .contains("Катя")
+    );
+    assert_eq!(fs::read(&kept).unwrap(), before);
+
+    // The saved result opens again, with its names to edit.
+    setup.queue.add(folder.join("transcript.json"), None);
+    let again = setup.queue.items().last().unwrap().id;
+    let reopened = setup.wait(again, State::Done);
+    assert_eq!(reopened.phrases, item(second).phrases);
+    assert!(!reopened.can_remember(1));
+    setup.queue.rename(again, 2, "Олег");
+    assert!(
+        fs::read_to_string(folder.join("transcript.txt"))
+            .unwrap()
+            .contains("Олег: ")
+    );
+
+    setup.queue.forget(None);
+    assert!(setup.queue.voices().is_empty() && !kept.exists());
 }

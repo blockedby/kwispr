@@ -512,6 +512,26 @@
      "sha256": "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028"
     }
    ]
+  },
+  {
+   "id": "redimnet2-b3",
+   "name": "Узнавание голосов",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Отпечаток голоса: узнаёт в новых файлах тех, кого вы попросили запомнить.",
+   "languages": "не зависит от языка",
+   "revision": "b34b98f7a6c821d3775e878209e03b5bcf4a3a4d",
+   "urls": [
+    "https://huggingface.co/soulmachine/evertranscript-redimnet2-b3-vox2-lm/resolve/b34b98f7a6c821d3775e878209e03b5bcf4a3a4d/redimnet2-b3-vox2-lm.onnx"
+   ],
+   "parts": [
+    {
+     "name": "redimnet2-b3-vox2-lm.onnx",
+     "size": 18045013,
+     "sha256": "dcecdce7d52bbd4739b24d0874359ec564d43f4b3a392f0104f505593b566d41"
+    }
+   ]
   }
  ]
 }
