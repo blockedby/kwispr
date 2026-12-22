@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kwispr Live
+Comment=Диктовка голосом
+Icon=kwispr-live
+Exec="@BIN@" --settings
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=dictation;voice;speech;диктовка;голос;
+StartupNotify=false
+StartupWMClass=org.kwispr.Live

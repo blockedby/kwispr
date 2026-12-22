@@ -17,22 +17,71 @@ realtime/scripts/setup-dev.sh /path/to/gigaam-v4     # the int8 model directory
 ```
 
 The script checks the model by SHA-256, builds, downloads ONNX Runtime 1.32.0 (checked too;
-`ORT_TGZ=file` skips the download) and installs into `~/.local/share/kwispr-live`. It adds no
-autostart, systemd unit or desktop file. To remove, delete that directory and `live.toml`.
+`ORT_TGZ=file` skips the download) and installs:
+
+- binary, ONNX Runtime, model and the font licence into `~/.local/share/kwispr-live`;
+- the menu entry `~/.local/share/applications/org.kwispr.Live.desktop` ("Kwispr Live") and
+  its icon `~/.local/share/icons/hicolor/scalable/apps/kwispr-live.svg`.
+
+It adds no systemd unit and no autostart. To remove everything:
 
 ```bash
-kwispr-live ctl start|stop|toggle|cancel|quit
+kwispr-live ctl quit
+rm -r ~/.local/share/kwispr-live
+rm -f ~/.local/share/applications/org.kwispr.Live.desktop \
+      ~/.local/share/icons/hicolor/scalable/apps/kwispr-live.svg \
+      ~/.config/autostart/org.kwispr.Live.desktop ~/.config/kwispr/live.toml
+```
+
+```bash
+kwispr-live                 # run; if it already runs, open its settings
+kwispr-live --settings      # run and show the settings window (the menu entry)
+kwispr-live --background    # run; do nothing if it already runs (autostart)
+kwispr-live ctl start|stop|toggle|cancel|settings|quit
 kwispr-live --print-config
 kwispr-live [--full-speed] --wav file.wav...         # 16 kHz mono PCM16, same pipeline
 ```
 
-`cancel` (also in the tray menu) throws the current dictation away. The tray menu switches
-filler removal and profanity handling and saves both to the config file.
+## Tray
+
+The icon is a sound wave before a text cursor: plain when ready, coral while recording,
+three dots while loading or finishing, an orange "!" on an error (details in the tooltip and
+the first menu line). Plasma colours it for light and dark panels. A left click opens the
+settings. The menu starts and finishes a dictation, cancels it, switches filler removal and
+profanity handling, opens the settings and quits.
+
+## Settings window
+
+One window, drawn without a system title bar: drag it by the top strip, resize it by its
+edges, Esc or the cross closes it (the app stays in the tray). Tab, Shift+Tab, Space, Enter
+and the arrows (menus, the tail slider) work everywhere.
+
+- The stage: the hotkey as a keycap that sinks when the real key is pressed (click it to
+  capture a new one), the mode, and the overlay typing a sample that goes through the same
+  cleaner as your dictations. A dictation made while this window has the focus is shown
+  there and pasted nowhere.
+- Microphone (monitors of outputs are not listed) with a 5 s check that stores nothing;
+  filler and profanity cleaning; paste method and recording tail; start at login.
+
+Every choice applies at once, or right after the running dictation, and is written to the
+config file, keeping comments and other keys. A file with an error is never overwritten; the
+window says so. Edits made by hand are read when the window is opened or focused again.
+
+Captured keys need Ctrl, Alt or Meta unless they type nothing (`F1`..`F35`, `Pause`,
+`ScrollLock`, `Insert`, `Menu`, `Print`); the paste combinations and `Ctrl+.` are refused.
+A combination that another program owns never reaches the window: nothing happens. With the
+default XKB layout `F13`..`F18` arrive as other keys (`XF86Tools`, `XF86Launch5`..`9`), so
+they cannot be captured, and `hotkey = "F18"` in the file registers but never fires.
+
+The window follows the system's light or dark scheme and the KDE animation speed (0 turns
+motion off). The stage stops 3 s after the window loses focus.
 
 ## Configuration
 
 `~/.config/kwispr/live.toml`, or `--config FILE`. The file is optional and so is every key.
-It is read at start; restart after editing. `config.env` is never touched.
+The settings window covers the common ones; `threads`, paths, `device`, `gpu_id` and
+`max_seconds` are set in the file only, and the model keys need a restart. `config.env` is
+never touched.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -72,6 +121,9 @@ It is read at start; restart after editing. `config.env` is never touched.
 - "Не вставилось" means `ydotool` failed or nothing read the clipboard after the keys, for
   example when no text field had focus. A program that accepts only the other paste shortcut
   looks the same: change `paste`.
+- `KWISPR_LIVE_INSTANCE=name` gives a second copy its own lock, socket, hotkey component,
+  app id and autostart entry, for testing next to the installed one.
+  `KWISPR_LIVE_THEME=light|dark` and `KWISPR_LIVE_MOTION=reduce` override the system.
 - KGlobalAccel grants an already used key to a second program, so the app asks first and
   shows "Клавиша ... занята другой программой" instead of taking it.
 

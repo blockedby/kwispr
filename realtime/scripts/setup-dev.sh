@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Installs the live dictation runtime under ~/.local/share/kwispr-live: the
-# binary, the ONNX Runtime CPU library and the model. No autostart, no unit,
-# no desktop file.
+# Installs live dictation for this user: the binary, the ONNX Runtime CPU
+# library and the model under ~/.local/share/kwispr-live, plus the menu entry
+# and its icon under ~/.local/share. No unit and no autostart: that is a switch
+# in the settings window.
 #
 #   scripts/setup-dev.sh MODEL_DIR
 #
@@ -50,7 +51,18 @@ install -m 644 "$tmp/$ort/lib/libonnxruntime.so.1.32.0" "$dest/lib/"
 ln -sfn libonnxruntime.so.1.32.0 "$dest/lib/libonnxruntime.so"
 while read -r _ name; do
     [[ -n ${name:-} ]] || continue
-    install -m 644 "$model/$name" "$dest/model/$name"
+    # MODEL_DIR may be the installed model itself.
+    [[ $model/$name -ef $dest/model/$name ]] || install -m 644 "$model/$name" "$dest/model/$name"
 done <<<"$model_sums"
 
-echo "installed; start with: $dest/bin/kwispr-live"
+assets=$dir/live-dictation/assets
+share=${XDG_DATA_HOME:-$HOME/.local/share}
+install -m 644 "$assets/fonts/OFL.txt" "$dest/OFL-golos-text.txt"
+install -Dm 644 "$assets/kwispr-live.svg" "$share/icons/hicolor/scalable/apps/kwispr-live.svg"
+entry=$(<"$assets/org.kwispr.Live.desktop")
+mkdir -p "$share/applications"
+printf '%s\n' "${entry//@BIN@/"$dest/bin/kwispr-live"}" >"$share/applications/org.kwispr.Live.desktop"
+# The menu notices by itself; this only makes it immediate.
+if command -v kbuildsycoca6 >/dev/null; then kbuildsycoca6 >/dev/null 2>&1 || true; fi
+
+echo "installed; start \"Kwispr Live\" from the menu or run $dest/bin/kwispr-live"
