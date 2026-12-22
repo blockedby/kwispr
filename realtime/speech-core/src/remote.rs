@@ -64,6 +64,37 @@ impl Engine {
     }
 }
 
+impl Engine {
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        if let Some(libraries) = &self.libraries {
+            let mut path = libraries.as_os_str().to_owned();
+            if let Some(old) = std::env::var_os("LD_LIBRARY_PATH") {
+                path.push(":");
+                path.push(old);
+            }
+            command.env("LD_LIBRARY_PATH", path);
+        }
+        command
+    }
+
+    /// Whether models run on a graphics card here; `None` if the engine cannot tell.
+    pub fn accelerated(&self) -> Option<bool> {
+        let output = self
+            .command()
+            .arg("--accelerated")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        match output.stdout.as_slice().trim_ascii() {
+            b"yes" => Some(true),
+            b"no" => Some(false),
+            _ => None,
+        }
+    }
+}
+
 pub struct RemoteSession {
     child: Child,
     requests: Option<ChildStdin>,
@@ -73,6 +104,7 @@ pub struct RemoteSession {
     pub device: String,
     /// The engine stopped answering.
     dead: bool,
+    reply_timeout: Duration,
 }
 
 impl RemoteSession {
@@ -83,16 +115,8 @@ impl RemoteSession {
                 engine.program.display()
             )));
         }
-        let mut command = Command::new(&engine.program);
-        if let Some(libraries) = &engine.libraries {
-            let mut path = libraries.as_os_str().to_owned();
-            if let Some(old) = std::env::var_os("LD_LIBRARY_PATH") {
-                path.push(":");
-                path.push(old);
-            }
-            command.env("LD_LIBRARY_PATH", path);
-        }
-        let mut child = command
+        let mut child = engine
+            .command()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -117,6 +141,7 @@ impl RemoteSession {
             live: request.live,
             device: String::new(),
             dead: false,
+            reply_timeout: REPLY_TIMEOUT,
         };
         match session.ask(wire::LOAD, &request.encode(), LOAD_TIMEOUT) {
             Ok((wire::OK, payload)) => {
@@ -139,6 +164,11 @@ impl RemoteSession {
                 })
             }
         }
+    }
+
+    /// How long a reply is waited for before the engine is given up and killed.
+    pub fn set_reply_timeout(&mut self, timeout: Duration) {
+        self.reply_timeout = timeout;
     }
 
     /// The engine's process id.
@@ -170,7 +200,7 @@ impl RemoteSession {
 
     fn events(&mut self, kind: u8, payload: &[u8]) -> crate::Result<Vec<Event>> {
         let (kind, payload) = self
-            .ask(kind, payload, REPLY_TIMEOUT)
+            .ask(kind, payload, self.reply_timeout)
             .map_err(|e| Error::Runtime(format!("the engine stopped: {e}")))?;
         if kind != wire::OK {
             return Err(Error::Runtime(

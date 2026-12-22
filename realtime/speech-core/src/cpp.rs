@@ -4,7 +4,8 @@
 use std::path::Path;
 
 use transcribe_cpp::{
-    Backend, Device, DeviceType, Model, ModelOptions, RunOptions, Session, Stream, StreamOptions,
+    Backend, Device, DeviceType, Model, ModelOptions, RunOptions, Session, SessionOptions, Stream,
+    StreamOptions,
 };
 
 use crate::{
@@ -47,6 +48,26 @@ pub fn pieces(samples: &[f32], limit: usize) -> Vec<&[f32]> {
     pieces
 }
 
+/// CPU threads of a model on a GPU and of one on the processor; `KWISPR_ENGINE_THREADS`
+/// overrides both. The library's own choice is every logical CPU, which spins against
+/// whatever else the machine is doing.
+const GPU_THREADS: i32 = 2;
+const CPU_THREADS: i32 = 4;
+
+fn threads(device: &Device) -> i32 {
+    let chosen = std::env::var("KWISPR_ENGINE_THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(if device.device_type == DeviceType::Cpu {
+            CPU_THREADS
+        } else {
+            GPU_THREADS
+        });
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    chosen.min(i32::try_from(cores).unwrap_or(i32::MAX))
+}
+
 /// Devices to try, best first: a discrete GPU, then an integrated one, then the processor.
 /// `KWISPR_ENGINE_DEVICE=cpu` keeps to the processor.
 fn candidates() -> Vec<Device> {
@@ -65,6 +86,15 @@ fn candidates() -> Vec<Device> {
         .collect();
     devices.sort_by_key(|d| (rank(d), u64::MAX - d.memory_total));
     devices
+}
+
+/// Whether a model would run on a graphics card and not on the processor or the graphics
+/// built into it.
+pub fn accelerated() -> bool {
+    transcribe_cpp::init_backends_default().is_ok()
+        && candidates()
+            .iter()
+            .any(|d| matches!(d.device_type, DeviceType::Gpu | DeviceType::Accel))
 }
 
 pub struct CppSession {
@@ -144,7 +174,11 @@ impl CppSession {
             language,
             ..Default::default()
         };
-        let session = model.session().map_err(model_error)?;
+        let options = SessionOptions {
+            n_threads: threads(&device),
+            ..Default::default()
+        };
+        let session = model.session_with(&options).map_err(model_error)?;
         let mut loaded = Self {
             stream: None,
             session: Box::new(session),

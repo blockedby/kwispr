@@ -6,7 +6,11 @@ use std::{
     os::fd::{AsFd, FromRawFd},
 };
 
-use speech_core::{cpp::CppSession, remote::LoadError, wire, StreamingSession};
+use speech_core::{
+    cpp::{accelerated, CppSession},
+    remote::LoadError,
+    wire, StreamingSession,
+};
 
 extern "C" {
     fn dup2(old: i32, new: i32) -> i32;
@@ -24,6 +28,13 @@ fn take_stdout() -> io::Result<std::fs::File> {
 }
 
 fn main() -> io::Result<()> {
+    // Asked before any model is loaded, so that the window can warn about a slow one.
+    if std::env::args().any(|a| a == "--accelerated") {
+        let mut answer = take_stdout()?;
+        writeln!(answer, "{}", if accelerated() { "yes" } else { "no" })?;
+        drop(answer);
+        std::process::exit(0);
+    }
     let mut replies = take_stdout()?;
     // SAFETY: fd 0 is stdin, read only here.
     let mut requests = BufReader::new(unsafe { std::fs::File::from_raw_fd(0) });
