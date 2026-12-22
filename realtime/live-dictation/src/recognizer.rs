@@ -275,6 +275,7 @@ mod tests {
             start_ms: 0,
             end_ms: 0,
             text: text.into(),
+            stable_len: 0,
             words: Vec::new(),
         }
     }

@@ -2,9 +2,15 @@
 //!
 //! [`StreamingSession`] is model independent. [`publication`] holds the rules that turn a
 //! growing token ledger into partial and final captions; [`gigaam`] is the first model.
+//! `cpp` (feature `transcribe-cpp`) runs GGUF models through transcribe.cpp; [`remote`] runs
+//! them in a child process, so the caller links none of its native libraries.
 
+#[cfg(feature = "transcribe-cpp")]
+pub mod cpp;
 pub mod gigaam;
 pub mod publication;
+pub mod remote;
+pub mod wire;
 
 use std::path::PathBuf;
 
@@ -33,6 +39,8 @@ pub struct Transcript {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
+    /// Bytes at the start of a partial `text` that later revisions will keep; 0 if unknown.
+    pub stable_len: usize,
     pub words: Vec<Word>,
 }
 
@@ -79,6 +87,10 @@ pub trait StreamingSession: Send {
     fn finish(&mut self) -> Result<Vec<Event>>;
     /// Drops all stream state; loaded model weights stay.
     fn reset(&mut self);
+    /// `false` for models that only recognize in `finish`: `push` yields nothing.
+    fn live(&self) -> bool {
+        true
+    }
 }
 
 /// Where inference runs. CUDA needs the `cuda` cargo feature.

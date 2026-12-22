@@ -12,8 +12,9 @@ image=${IMAGE:-kwispr-rt-gpui-builder}
 [ $# -gt 0 ] || set -- build --release --locked
 mkdir -p "$cache/cargo" "$cache/target"
 podman image exists "$image" || podman build "${podman_network_args[@]}" -t "$image" -f "$dir/Containerfile" "$dir"
+# The workspace path-depends on ../rust-local-stt/vendor, so the repository is mounted.
 podman run "${podman_network_args[@]}" --rm \
-    -v "$dir":/work:z -v "$cache/cargo":/cargo:z -v "$cache/target":/target:z \
+    -v "$(dirname "$dir")":/repo:ro -v "$dir":/repo/realtime:z -v "$cache/cargo":/cargo:z -v "$cache/target":/target:z \
     -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_JOBS="$jobs" \
-    -w /work "$image" \
+    -e CMAKE_BUILD_PARALLEL_LEVEL="$jobs" -w /repo/realtime "$image" \
     cargo "$@"

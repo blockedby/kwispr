@@ -1,5 +1,5 @@
 FROM docker.io/library/archlinux:base-devel
 RUN pacman -Syu --noconfirm --needed \
     rust clang cmake pkgconf git wayland libxkbcommon fontconfig freetype2 \
-    vulkan-headers vulkan-icd-loader openssl zstd \
+    vulkan-headers vulkan-icd-loader shaderc spirv-headers openssl zstd \
  && pacman -Scc --noconfirm

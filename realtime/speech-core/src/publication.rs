@@ -340,6 +340,7 @@ impl<L: TokenLedger> Publisher<L> {
                     start_ms: start,
                     end_ms: end,
                     text: lossy(segment_text),
+                    stable_len: 0,
                     words: emission_words(
                         text,
                         first_char,
