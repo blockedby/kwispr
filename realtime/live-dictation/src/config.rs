@@ -83,11 +83,13 @@ pub struct Config {
     pub api_key: String,
     /// AI agents may recognize speech in files, over a private socket.
     pub mcp: bool,
+    /// The model that transcribes files; empty is the one that answers other programs.
+    pub file_model: String,
     /// The user's own words; they apply whether or not the builtin terms do.
     pub words: Vec<OwnWord>,
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default()
@@ -143,6 +145,7 @@ impl Default for Config {
             api_lan: false,
             api_key: String::new(),
             mcp: false,
+            file_model: String::new(),
             words: Vec::new(),
         }
     }
@@ -280,6 +283,11 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         value(new.api_key.as_str()),
     );
     change("mcp", old.mcp != new.mcp, value(new.mcp));
+    change(
+        "file_model",
+        old.file_model != new.file_model,
+        value(new.file_model.as_str()),
+    );
     change(
         "compute",
         old.compute != new.compute,

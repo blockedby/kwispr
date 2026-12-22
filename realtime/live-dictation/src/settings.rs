@@ -6,6 +6,7 @@ mod access;
 mod controls;
 mod dictionary;
 mod field;
+mod files;
 mod models;
 mod stage;
 
@@ -44,6 +45,7 @@ use crate::{
 };
 use dictionary::Editor;
 use field::Field;
+pub use files::{FileAction, summary as files_summary};
 use models::{Look, faded_end, page_header};
 
 const TITLE: &str = "Настройки диктовки";
@@ -60,6 +62,8 @@ const SIDE: f32 = 16.;
 const GAP: f32 = 12.;
 const CARD_PADDING: f32 = 14.;
 const DELAY_STEP: u64 = 50;
+/// The height of a button.
+const BUTTON_HEIGHT: f32 = 36.;
 const DELAY_MAX: u64 = 1000;
 /// Bars of the microphone check.
 const BARS: usize = 40;
@@ -125,6 +129,10 @@ pub struct State {
     pub answers: Option<String>,
     /// Where other devices find the URL; empty unless the network is chosen.
     pub lan_addresses: Vec<std::net::Ipv4Addr>,
+    /// The files to transcribe, the oldest first.
+    pub files: Vec<crate::files::Item>,
+    /// Grows when the app wants the page of files shown.
+    pub show_files: u64,
     /// Why the live model is not on the chosen card.
     pub note: Option<String>,
 }
@@ -142,6 +150,7 @@ enum Sub {
     Models,
     Words,
     Access,
+    Files,
 }
 
 struct Tween {
@@ -167,6 +176,7 @@ pub struct Settings {
     probe: Entity<Field>,
     editor: Option<Editor>,
     access_scroll: ScrollHandle,
+    files: files::FilesView,
     /// The port of the local URL, as it is being typed.
     port: Entity<Field>,
     port_problem: Option<&'static str>,
@@ -229,7 +239,12 @@ fn is_dark(appearance: WindowAppearance) -> bool {
 
 impl Settings {
     fn new(state: State, sender: Sender, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let page = state.show_models > 0;
+        let page = state.show_models > 0 || state.show_files > 0;
+        let first = if state.show_files > 0 {
+            Sub::Files
+        } else {
+            Sub::Models
+        };
         let root = cx.focus_handle();
         window.focus(&root, cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
@@ -268,13 +283,14 @@ impl Settings {
         Self {
             state,
             sender,
-            sub: Sub::Models,
+            sub: first,
             words_scroll: ScrollHandle::new(),
             written,
             heard,
             probe,
             editor: None,
             access_scroll: ScrollHandle::new(),
+            files: Default::default(),
             port,
             port_problem: None,
             clients: Default::default(),
@@ -331,6 +347,11 @@ impl Settings {
         if state.show_models != self.state.show_models {
             self.page = true;
             self.sub = Sub::Models;
+        }
+        if state.show_files != self.state.show_files {
+            self.page = true;
+            self.sub = Sub::Files;
+            self.files.reading = None;
         }
         if state.config.words != self.state.config.words {
             self.removing = None;
@@ -493,6 +514,7 @@ impl Settings {
             (None, Sub::Models) => "change-model",
             (None, Sub::Words) => "words-open",
             (None, Sub::Access) => "access-open",
+            (None, Sub::Files) => "files-open",
         }
         .into();
         let handle = self.handle(&id, cx);
@@ -624,6 +646,7 @@ impl Settings {
                     self.stop_deleting(window, cx);
                 } else if self.clients.confirm.is_some() {
                     self.keep_client(window, cx);
+                } else if self.stop_reading(window, cx) {
                 } else if self.page {
                     self.show_page(None, window, cx);
                 } else if !self.close_menu(window, cx) {
@@ -852,6 +875,7 @@ impl Render for Settings {
             Sub::Models => self.models_page(colors, cx),
             Sub::Words => self.words_page(colors, cx),
             Sub::Access => self.access_page(colors, cx),
+            Sub::Files => self.files_page(colors, cx),
         });
         let at = |offset: f32| {
             div()
@@ -911,6 +935,7 @@ impl Settings {
         rows.push(self.stage(warned, inner, colors, window, cx));
         rows.push(self.groups(column, colors, cx));
         rows.push(self.model_surface(colors, cx));
+        rows.push(self.files_surface(colors, cx));
 
         // A soft light behind the key: the shadow of a small disc.
         let glow = div()

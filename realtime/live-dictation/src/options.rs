@@ -29,6 +29,8 @@ pub enum Change {
     Compute(String),
     /// The whole list of the user's words.
     Words(Vec<OwnWord>),
+    /// The model for files; empty is the default.
+    FileModel(String),
     /// The model that has just been loaded.
     Model(String),
 }
@@ -52,6 +54,7 @@ impl Change {
             Self::Compute(value) => config.compute = value,
             Self::Words(value) => config.words = value,
             Self::Model(value) => config.model = value,
+            Self::FileModel(value) => config.file_model = value,
         }
     }
 }

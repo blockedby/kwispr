@@ -211,6 +211,13 @@ impl ksni::Tray for Tray {
             .into(),
             ksni::MenuItem::Separator,
             StandardItem {
+                label: "Расшифровать файл…".into(),
+                icon_name: "document-open".into(),
+                activate: Box::new(|this: &mut Self| this.send(Event::ShowFiles)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
                 label: "Настройки…".into(),
                 icon_name: "configure".into(),
                 activate: Box::new(|this: &mut Self| this.send(Event::ShowSettings)),

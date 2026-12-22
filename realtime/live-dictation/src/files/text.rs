@@ -1,0 +1,401 @@
+//! Timed words as readable text: phrases, paragraphs, subtitles, and the files a finished
+//! result is saved to. Cleanup and the user's words change the text of a phrase and never
+//! its times.
+
+use std::{
+    fs::{self, File},
+    io::{self, Write as _},
+    path::{Path, PathBuf},
+};
+
+use speech_core::Word;
+
+use crate::words::Vocabulary;
+
+/// A sentence or a part of one; a subtitle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Phrase {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// As recognized.
+    pub text: String,
+    /// Who says it, once speakers are told apart.
+    pub speaker: Option<u32>,
+}
+
+/// A pause that ends a phrase, and one that ends a paragraph.
+const PHRASE_PAUSE: u64 = 800;
+const PARAGRAPH_PAUSE: u64 = 2_000;
+/// Two lines of subtitles, and how long they may stay.
+const PHRASE_CHARS: usize = 84;
+const PHRASE_MS: u64 = 7_000;
+/// A paragraph ends with the first sentence past this, and in any case at twice it.
+const PARAGRAPH_CHARS: usize = 420;
+
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end_matches(['»', '"', ')'])
+        .ends_with(['.', '!', '?', '…'])
+}
+
+/// Adds words to the phrases collected so far.
+pub fn extend(phrases: &mut Vec<Phrase>, words: &[Word]) {
+    for word in words.iter().filter(|w| !w.text.is_empty()) {
+        match phrases.last_mut() {
+            Some(last)
+                if !ends_sentence(&last.text)
+                    && word.start_ms.saturating_sub(last.end_ms) < PHRASE_PAUSE
+                    && last.text.chars().count() + word.text.chars().count() < PHRASE_CHARS
+                    && word.end_ms.saturating_sub(last.start_ms) <= PHRASE_MS =>
+            {
+                last.text.push(' ');
+                last.text.push_str(&word.text);
+                last.end_ms = last.end_ms.max(word.end_ms);
+            }
+            _ => phrases.push(Phrase {
+                start_ms: word.start_ms,
+                end_ms: word.end_ms,
+                text: word.text.clone(),
+                speaker: None,
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paragraph {
+    pub start_ms: u64,
+    pub speaker: Option<u32>,
+    pub text: String,
+}
+
+fn cleaned<'a>(
+    phrases: &'a [Phrase],
+    vocabulary: &'a Vocabulary,
+) -> impl Iterator<Item = (&'a Phrase, String)> {
+    phrases.iter().filter_map(|phrase| {
+        let text = vocabulary.apply(&phrase.text).trim().to_owned();
+        text.chars()
+            .any(char::is_alphanumeric)
+            .then_some((phrase, text))
+    })
+}
+
+pub fn paragraphs(phrases: &[Phrase], vocabulary: &Vocabulary) -> Vec<Paragraph> {
+    let mut paragraphs: Vec<Paragraph> = Vec::new();
+    let mut end = 0;
+    for (phrase, text) in cleaned(phrases, vocabulary) {
+        let next = paragraphs.last().is_none_or(|p| {
+            let length = p.text.chars().count();
+            p.speaker != phrase.speaker
+                || phrase.start_ms.saturating_sub(end) >= PARAGRAPH_PAUSE
+                || length >= PARAGRAPH_CHARS && ends_sentence(&p.text)
+                || length >= PARAGRAPH_CHARS * 2
+        });
+        end = phrase.end_ms;
+        match paragraphs.last_mut() {
+            Some(last) if !next => {
+                last.text.push(' ');
+                last.text.push_str(&text);
+            }
+            _ => paragraphs.push(Paragraph {
+                start_ms: phrase.start_ms,
+                speaker: phrase.speaker,
+                text,
+            }),
+        }
+    }
+    paragraphs
+}
+
+/// `1:02:03`, or `02:03` within the first hour.
+pub fn clock(ms: u64) -> String {
+    let s = ms / 1000;
+    match s / 3600 {
+        0 => format!("{:02}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Txt,
+    Markdown,
+    Srt,
+}
+
+impl Format {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Txt => "txt",
+            Self::Markdown => "md",
+            Self::Srt => "srt",
+        }
+    }
+}
+
+pub fn plain(phrases: &[Phrase], vocabulary: &Vocabulary, stamps: bool) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for p in paragraphs(phrases, vocabulary) {
+        out.push(if stamps {
+            format!("[{}] {}", clock(p.start_ms), p.text)
+        } else {
+            p.text
+        });
+    }
+    out.join("\n\n")
+}
+
+fn srt_time(ms: u64) -> String {
+    format!(
+        "{:02}:{:02}:{:02},{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+fn srt(phrases: &[Phrase], vocabulary: &Vocabulary) -> String {
+    cleaned(phrases, vocabulary)
+        .enumerate()
+        .map(|(i, (p, text))| {
+            format!(
+                "{}\n{} --> {}\n{text}\n\n",
+                i + 1,
+                srt_time(p.start_ms),
+                // A subtitle of no length is never shown.
+                srt_time(p.end_ms.max(p.start_ms + 200)),
+            )
+        })
+        .collect()
+}
+
+pub fn render(
+    format: Format,
+    title: &str,
+    phrases: &[Phrase],
+    vocabulary: &Vocabulary,
+    stamps: bool,
+) -> String {
+    match format {
+        Format::Txt => plain(phrases, vocabulary, stamps) + "\n",
+        Format::Markdown => {
+            let mut out = format!("# {title}\n");
+            for p in paragraphs(phrases, vocabulary) {
+                out.push('\n');
+                if stamps {
+                    out.push_str(&format!("**{}** ", clock(p.start_ms)));
+                }
+                out.push_str(&p.text);
+                out.push('\n');
+            }
+            out
+        }
+        Format::Srt => srt(phrases, vocabulary),
+    }
+}
+
+fn json(title: &str, model: &str, phrases: &[Phrase]) -> String {
+    let segments: Vec<_> = phrases
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "start_ms": p.start_ms,
+                "end_ms": p.end_ms,
+                "speaker": p.speaker,
+                "text": p.text,
+            })
+        })
+        .collect();
+    serde_json::json!({"source": title, "model": model, "segments": segments}).to_string()
+}
+
+/// The XDG documents folder.
+pub fn documents(home: &Path, config_home: &Path) -> PathBuf {
+    let dirs = fs::read_to_string(config_home.join("user-dirs.dirs")).unwrap_or_default();
+    dirs.lines()
+        .find_map(|line| line.trim().strip_prefix("XDG_DOCUMENTS_DIR="))
+        .map(|value| value.trim_matches('"'))
+        .map(|value| match value.strip_prefix("$HOME") {
+            Some(rest) => home.join(rest.trim_start_matches('/')),
+            None => PathBuf::from(value),
+        })
+        // The folder switched off is written as the home itself.
+        .filter(|path| path.is_absolute() && path != home)
+        .unwrap_or_else(|| home.join("Documents"))
+}
+
+/// `name`, or `name (2)` and so on, whichever `create` finds free.
+fn free<T>(
+    parent: &Path,
+    name: &str,
+    extension: &str,
+    create: impl Fn(&Path) -> io::Result<T>,
+) -> io::Result<(PathBuf, T)> {
+    for number in 1..1000 {
+        let mut file = name.to_owned();
+        if number > 1 {
+            file.push_str(&format!(" ({number})"));
+        }
+        if !extension.is_empty() {
+            file.push('.');
+            file.push_str(extension);
+        }
+        let path = parent.join(file);
+        match create(&path) {
+            Ok(made) => return Ok((path, made)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// Writes a new file at `wanted` or beside it; nothing that exists is replaced.
+pub fn write_new(wanted: &Path, content: &str) -> io::Result<PathBuf> {
+    let parent = wanted.parent().unwrap_or(Path::new("."));
+    let lossy = |part: Option<&std::ffi::OsStr>| {
+        part.map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let (path, mut file) = free(
+        parent,
+        &lossy(wanted.file_stem()),
+        &lossy(wanted.extension()),
+        |path| File::create_new(path),
+    )?;
+    if let Err(error) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.flush())
+    {
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+/// Saves a finished result into a folder of its own under `root`.
+pub fn save(
+    root: &Path,
+    title: &str,
+    model: &str,
+    phrases: &[Phrase],
+    vocabulary: &Vocabulary,
+) -> io::Result<PathBuf> {
+    fs::create_dir_all(root)?;
+    let stem = Path::new(title)
+        .file_stem()
+        .map_or_else(|| title.into(), |s| s.to_string_lossy().into_owned());
+    // Room for the number within the limit of a file name.
+    let mut stem: String = stem.chars().take(100).collect();
+    if stem.trim_matches('.').is_empty() {
+        stem = "Запись".into();
+    }
+    let (folder, ()) = free(root, &stem, "", |path| fs::create_dir(path))?;
+    let files = [
+        (
+            "transcript.txt",
+            render(Format::Txt, title, phrases, vocabulary, false),
+        ),
+        (
+            "transcript.md",
+            render(Format::Markdown, title, phrases, vocabulary, true),
+        ),
+        (
+            "transcript.srt",
+            render(Format::Srt, title, phrases, vocabulary, false),
+        ),
+        ("transcript.json", json(title, model, phrases)),
+    ];
+    for (name, content) in files {
+        write_new(&folder.join(name), &content)?;
+    }
+    Ok(folder)
+}
+
+pub fn save_message(error: &io::Error) -> String {
+    match error.raw_os_error() {
+        Some(libc::ENOSPC | libc::EDQUOT) => "Нет места для результата: освободите диск.".into(),
+        Some(libc::EACCES | libc::EPERM | libc::EROFS) => {
+            "Нет прав на запись в папку результата.".into()
+        }
+        _ => format!("Не удалось сохранить результат ({error})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn word(start_ms: u64, end_ms: u64, text: &str) -> Word {
+        Word {
+            text: text.into(),
+            start_ms,
+            end_ms,
+        }
+    }
+
+    fn sample() -> Vec<Phrase> {
+        let mut phrases = Vec::new();
+        extend(
+            &mut phrases,
+            &[
+                word(120, 200, "Ну,"),
+                word(200, 400, "короче,"),
+                word(400, 900, "привет."),
+                word(1_000, 1_300, "Это"),
+                word(1_300, 1_800, "проверка."),
+            ],
+        );
+        extend(&mut phrases, &[word(3_723_004, 3_723_004, "Конец")]);
+        phrases
+    }
+
+    #[test]
+    fn subtitles_keep_their_times_when_fillers_go() {
+        let vocabulary = Vocabulary::new(&Config {
+            fillers: true,
+            ..Config::default()
+        });
+        let srt = render(Format::Srt, "a", &sample(), &vocabulary, false);
+        assert!(
+            srt.starts_with("1\n00:00:00,120 --> 00:00:00,900\nПривет."),
+            "{srt}"
+        );
+        assert!(srt.contains("3\n01:02:03,004 --> 01:02:03,204\nКонец\n\n"));
+        let text = plain(&sample(), &vocabulary, true);
+        assert_eq!(text, "[00:00] Привет. Это проверка.\n\n[1:02:03] Конец");
+    }
+
+    #[test]
+    fn nothing_is_overwritten() {
+        let root = std::env::temp_dir().join(format!("kwispr-save-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let vocabulary = Vocabulary::new(&Config::default());
+        let first = save(&root, "call.mkv", "m", &sample(), &vocabulary).unwrap();
+        let second = save(&root, "call.ogg", "m", &sample(), &vocabulary).unwrap();
+        assert_eq!(first, root.join("call"));
+        assert_eq!(second, root.join("call (2)"));
+        let taken = first.join("transcript.txt");
+        let beside = write_new(&taken, "новое").unwrap();
+        assert_eq!(beside, first.join("transcript (2).txt"));
+        assert_ne!(fs::read_to_string(taken).unwrap(), "новое");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_documents_folder_follows_xdg() {
+        let dir = std::env::temp_dir().join(format!("kwispr-xdg-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let home = Path::new("/home/u");
+        assert_eq!(documents(home, &dir), home.join("Documents"));
+        fs::write(
+            dir.join("user-dirs.dirs"),
+            "XDG_DOCUMENTS_DIR=\"$HOME/Документы\"\n",
+        )
+        .unwrap();
+        assert_eq!(documents(home, &dir), home.join("Документы"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

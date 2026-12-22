@@ -11,6 +11,7 @@ mod config;
 mod control;
 mod cuda;
 mod devices;
+mod files;
 mod hotkey;
 mod http;
 mod instance;
@@ -43,7 +44,7 @@ use config::Config;
 const USAGE: &str = "usage:
   kwispr-live [--config FILE]                 run the app (tray icon and hotkey);
                                               opens the settings if it already runs
-  kwispr-live [--config FILE] --settings      run it and show the settings window
+  kwispr-live [--config FILE] --transcribe FILE... | --settings      run it and show the settings window
   kwispr-live [--config FILE] --background    run it; do nothing if it already runs
   kwispr-live [--config FILE] --print-config  show the effective configuration
   kwispr-live [--config FILE] [--full-speed] [--model ID] --wav FILE...
@@ -102,6 +103,17 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             }
             "--print-config" => print = true,
             "--settings" => launch = app::Launch::Settings,
+            // Queued in the running copy, or in this one once it is up.
+            "--transcribe" => {
+                let paths = rest.by_ref().map(std::path::absolute);
+                let paths = paths
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                if paths.is_empty() {
+                    return Err(USAGE.into());
+                }
+                launch = app::Launch::Transcribe(paths);
+            }
             "--background" => launch = app::Launch::Background,
             "--full-speed" => full_speed = true,
             "--model" => model = Some(rest.next().ok_or(USAGE)?),
