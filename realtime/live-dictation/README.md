@@ -13,7 +13,7 @@ Needs `parec` and `pactl` (PulseAudio or PipeWire), `ydotool` with `ydotoold` li
 ## Install and run
 
 The Arch package of a Kwispr release installs the app system-wide as `kwispr-live`
-([what it installs, and moving from a per-user install](../../docs/releases.md#live-dictation-arch-package-only)).
+([what it installs, and moving from a per-user install](../../docs/releases.md#live-dictation-arch-package)).
 From a checkout, per user:
 
 ```bash
