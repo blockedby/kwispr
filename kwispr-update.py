@@ -72,6 +72,8 @@ INSTALLER_ENV_BLOCKLIST = (
     "KWISPR_PACMAN_BIN",
     "KWISPR_SUDO_BIN",
     "KWISPR_INSTALL_SKIP_METADATA",
+    "KWISPR_LIVE_ONNXRUNTIME_DIR",
+    "KWISPR_LIVE_SESSIONS_DIR",
 )
 
 
@@ -454,6 +456,7 @@ def source_install_args(installation: Installation, allow_package_install: bool 
     if options.get("with_local_stt") is True:
         args += _flag(options, "local_stt_autostart", "--local-stt-autostart", "--no-local-stt-autostart")
     args += _flag(options, "tray_autostart", "--autostart", "--no-autostart")
+    args += _flag(options, "with_live", "--with-live", "--without-live")
     backend = options.get("build_backend")
     # "existing" artifacts do not exist in a fresh release tarball.
     args += ["--build-backend", backend if backend in BUILD_BACKENDS else "auto"]
@@ -757,7 +760,16 @@ def install(
         raise UpdateError(f"installed, but the result could not be confirmed: {exc}") from None
     if after.version != target:
         raise UpdateError(f"installation finished but the installed version is {after.version or 'unknown'}")
+    if installation.method == "source" and _live_failed(metadata_path):
+        reporter.phase("installing", "Kwispr Live was not installed; the next update tries again. See the log.")
     return target
+
+
+def _live_failed(metadata_path: Path) -> bool:
+    try:
+        return json.loads(metadata_path.read_text(encoding="utf-8"))["live"]["status"] == "failed"
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 # ---------------------------------------------------------------------------

@@ -398,8 +398,8 @@ class WorkflowWiringTest(unittest.TestCase):
 
 
 class LivePackagingTests(unittest.TestCase):
-    def test_arch_package_pins_the_same_onnx_runtime_as_the_dev_setup(self):
-        setup = (ROOT / 'realtime/scripts/setup-dev.sh').read_text()
+    def test_arch_package_pins_the_same_onnx_runtime_as_the_source_install(self):
+        setup = (ROOT / 'realtime/scripts/live-lib.sh').read_text()
         package = (ROOT / 'packaging/arch/PKGBUILD.in').read_text()
         for pattern in (r'onnxruntime-linux-x64-[0-9.]+[0-9]', r'\b[0-9a-f]{64}\b'):
             pinned = re.findall(pattern, setup)

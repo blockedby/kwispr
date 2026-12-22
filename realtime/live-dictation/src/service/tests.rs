@@ -3,6 +3,7 @@ use std::{path::PathBuf, sync::mpsc};
 use speech_core::{SegmentId, Transcript};
 
 use super::*;
+use crate::models::catalog::DEFAULT;
 
 /// Says how many samples it was given, one final per run.
 pub struct Fake {
@@ -152,4 +153,59 @@ fn gigaam_v4_knows_english_and_v3_does_not() {
     assert!(gigaam_speaks("gigaam-v3-e2e-ctc", "ru-RU"));
     assert!(!gigaam_speaks("gigaam-v3-e2e-ctc", "en"));
     assert!(!gigaam_speaks("gigaam-v4", "de"));
+}
+
+fn chosen(rig: &Rig, url: &str, enabled: bool) {
+    let mut config = rig.service.settings().0;
+    config.remote.enabled = enabled;
+    config.remote.url = url.into();
+    rig.service.follow(&config, false);
+}
+
+#[test]
+fn the_api_hears_other_programs_only_when_it_is_the_users_choice() {
+    use crate::remote::tests::{OK, server};
+
+    let api = server(&[OK]);
+    let rig = rig("api", IDLE);
+    let ids = |rig: &Rig| rig.service.ids();
+
+    // A local model is chosen: nothing goes out unless a request names the API.
+    chosen(&rig, &api.url, false);
+    for model in [None, Some("whisper-1"), Some(DEFAULT)] {
+        let done = ask(&rig.service, request(16_000, model)).unwrap();
+        assert_eq!(done.model, DEFAULT);
+    }
+    assert_eq!(api.count(), 0);
+    assert_eq!(ids(&rig), [DEFAULT]);
+    let done = ask(&rig.service, request(16_000, Some("api"))).unwrap();
+    assert_eq!(
+        (done.model.as_str(), done.text.as_str()),
+        ("api", "Привет, мир.")
+    );
+    assert_eq!(api.count(), 1);
+
+    // «Через API» is chosen: it is the default, and a named local model stays local.
+    chosen(&rig, &api.url, true);
+    assert_eq!(ids(&rig), ["api", DEFAULT]);
+    for model in [None, Some("default")] {
+        assert_eq!(
+            ask(&rig.service, request(16_000, model)).unwrap().model,
+            "api"
+        );
+    }
+    assert_eq!(api.count(), 3);
+    let done = ask(&rig.service, request(16_000, Some(DEFAULT))).unwrap();
+    assert_eq!((done.model.as_str(), api.count()), (DEFAULT, 3));
+
+    // Files are recognized on this computer all the same, and say so.
+    assert_eq!(rig.service.choose(None, None).unwrap().id, DEFAULT);
+    assert_ne!(rig.service.local(), rig.service.answers());
+}
+
+#[test]
+fn an_api_nobody_set_up_is_not_a_model() {
+    let rig = rig("no-api", IDLE);
+    let error = ask(&rig.service, request(16_000, Some("api"))).unwrap_err();
+    assert_eq!(error, Error::UnknownModel("api".into()));
 }

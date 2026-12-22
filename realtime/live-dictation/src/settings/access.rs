@@ -1,7 +1,6 @@
 //! The page of access for other programs: the local URL and MCP for AI agents.
 
-use std::path::{Path, PathBuf};
-
+use super::code::{address, claude_command, client_config, codex_command, program, secret};
 use super::controls::Segment;
 use super::*;
 
@@ -9,7 +8,7 @@ use crate::{
     clients::{self, Client, Status},
     http,
 };
-use gpui::{ClipboardItem, Focusable as _};
+use gpui::Focusable as _;
 
 /// The port a user may type.
 fn parse_port(text: &str) -> Result<u16, &'static str> {
@@ -21,38 +20,6 @@ fn parse_port(text: &str) -> Result<u16, &'static str> {
         Ok(port) if port >= 1024 => Ok(port),
         _ => Err(RANGE),
     }
-}
-
-/// The running program, as other programs have to start it.
-fn program() -> PathBuf {
-    let path = std::env::current_exe().unwrap_or_else(|_| "kwispr-live".into());
-    // An update renames a new file into place, and the old one is then "(deleted)".
-    match path.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
-        Some(path) => path.into(),
-        None => path,
-    }
-}
-
-/// One word for a shell.
-fn quoted(text: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
-    if !text.is_empty() && text.chars().all(plain) {
-        text.into()
-    } else {
-        format!("'{}'", text.replace('\'', r"'\''"))
-    }
-}
-
-fn claude_command(program: &Path) -> String {
-    let program = quoted(&program.to_string_lossy());
-    format!("claude mcp add --scope user kwispr -- {program} mcp")
-}
-
-fn client_config(program: &Path) -> String {
-    let config = serde_json::json!({
-        "mcpServers": {"kwispr": {"command": program.to_string_lossy(), "args": ["mcp"]}},
-    });
-    serde_json::to_string_pretty(&config).expect("plain values serialize")
 }
 
 fn note(color: gpui::Rgba, text: impl Into<SharedString>) -> gpui::Div {
@@ -75,6 +42,8 @@ pub(super) struct Clients {
     pub(super) confirm: Option<Client>,
     /// One was connected since the page was opened.
     added: bool,
+    /// The tab chosen by the user; `None` shows the first installed client.
+    tab: Option<usize>,
     /// Grows with every question, so that a late answer is dropped.
     asked: u64,
 }
@@ -171,6 +140,7 @@ impl Settings {
         self.port.update(cx, |field, cx| field.set_text(&port, cx));
         self.port_problem = None;
         self.copied = None;
+        self.clients.tab = None;
         self.clients.confirm = None;
         self.clients.added = false;
         self.clients.failed.clear();
@@ -194,40 +164,17 @@ impl Settings {
         let card = match focused {
             _ if self.port_focused(window, cx) => 0,
             Some(id) if id.starts_with("lan-") => lan,
-            Some(id) if id.starts_with("mcp-") || *id == "access-mcp" => 1 + lan,
-            Some(id) if id.starts_with("client-") => 2 + lan,
+            Some(id)
+                if ["mcp-", "client-", "access-mcp"]
+                    .iter()
+                    .any(|p| id.starts_with(p)) =>
+            {
+                1 + lan
+            }
             Some(_) => 0,
             None => return,
         };
         self.access_scroll.scroll_to_item(card);
-    }
-
-    /// A button that puts `text` in the clipboard and says that it has.
-    fn copier(
-        &mut self,
-        id: impl Into<SharedString>,
-        label: &'static str,
-        text: String,
-        colors: Palette,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let id: SharedString = id.into();
-        let label = if self.copied.as_ref() == Some(&id) {
-            "Скопировано ✓"
-        } else {
-            label
-        };
-        self.button(
-            id.to_string(),
-            label,
-            Look::Plain,
-            colors,
-            cx,
-            move |this, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                this.copied = Some(id.clone());
-            },
-        )
     }
 
     /// A section: its title, a line about its state and its switch.
@@ -299,33 +246,6 @@ impl Settings {
             )
     }
 
-    /// A value in a box with its copy button beside it.
-    fn value_row(
-        &self,
-        text: String,
-        copy: gpui::Stateful<gpui::Div>,
-        colors: Palette,
-    ) -> gpui::Div {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(38.))
-                    .px(px(12.))
-                    .rounded(px(10.))
-                    .border(px(1.))
-                    .border_color(colors.raised)
-                    .flex()
-                    .items_center()
-                    .child(div().truncate().child(text)),
-            )
-            .child(copy)
-    }
-
     fn url_section(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let on = self.state.config.api;
         let port = self.state.config.api_port;
@@ -348,9 +268,13 @@ impl Settings {
             cx,
             |on| Event::Change(Change::Api(on)),
         );
-        let url = http::url(port);
-        let copy = self.copier("url-copy", "Копировать", url.clone(), colors, cx);
-        let address = self.value_row(url, copy, colors);
+        let address = self.code_block(
+            "url-copy",
+            "Скопировать адрес",
+            address(http::url(port)),
+            colors,
+            cx,
+        );
         let apply = self.button(
             "port-apply".into(),
             "Применить",
@@ -374,6 +298,17 @@ impl Settings {
             ),
             (None, None) => (None, instead),
         };
+        let answers = match &self.state.answers {
+            _ if self.state.config.remote.enabled => "Отвечает API.".into(),
+            Some(model) => format!("Отвечает модель {model}."),
+            None => "Модель не установлена.".into(),
+        };
+        let about = free.is_none().then(|| {
+            div().flex_1().min_w_0().child(note(
+                colors.muted,
+                format!("{answers} Сменив порт, укажите новый адрес в своих программах."),
+            ))
+        });
         let free = free.map(|free| {
             self.button(
                 "port-free".into(),
@@ -395,11 +330,8 @@ impl Settings {
             .child(div().w(px(44.)).child("Порт"))
             .child(div().w(px(96.)).child(self.port.clone()))
             .child(apply)
-            .children(free);
-        let answers = match &self.state.answers {
-            Some(model) => format!("Сейчас на запросы отвечает модель {model}."),
-            None => "Модель не установлена: скачайте её на странице «Модели».".into(),
-        };
+            .children(free)
+            .children(about);
         let lan = self.state.config.api_lan;
         let reach = [
             (false, "Только этот компьютер", 184.),
@@ -419,11 +351,20 @@ impl Settings {
             .child(address)
             .child(row)
             .children(problem.map(|text| note(colors.accent_text, text)))
-            .child(note(
-                colors.muted,
-                "Если сменить порт, в уже настроенных программах укажите новый адрес.",
-            ))
-            .child(note(colors.muted, answers))
+            .children(self.sent_away(colors))
+    }
+
+    /// Requests from other programs leave the computer while the API is chosen.
+    fn sent_away(&self, colors: Palette) -> Option<gpui::Div> {
+        let remote = &self.state.config.remote;
+        remote.enabled.then(|| {
+            let host = crate::remote::target(&remote.url)
+                .map_or_else(|_| remote.url.clone(), |target| target.host);
+            note(
+                colors.accent_text,
+                format!("Выбрано распознавание через API: записи отправляются на {host}."),
+            )
+        })
     }
 
     /// What another device needs: an address and the key.
@@ -432,42 +373,6 @@ impl Settings {
             return None;
         }
         let port = self.state.config.api_port;
-        let mut card = div()
-            .mx(px(SIDE))
-            .mb(px(GAP))
-            .p(px(CARD_PADDING))
-            .rounded(px(14.))
-            .bg(colors.surface)
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .line_height(px(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("С другого устройства"),
-            );
-        let addresses = self.state.lan_addresses.clone();
-        if addresses.is_empty() {
-            card = card.child(note(
-                colors.accent_text,
-                "Сеть не найдена: подключите компьютер к домашней сети.",
-            ));
-        }
-        for (index, ip) in addresses.into_iter().enumerate() {
-            let url = format!("http://{ip}:{port}/v1");
-            let copy = self.copier(
-                format!("lan-address-{index}"),
-                "Копировать",
-                url.clone(),
-                colors,
-                cx,
-            );
-            card = card.child(self.value_row(url, copy, colors));
-        }
-        let key = self.state.config.api_key.clone();
-        let copy = self.copier("lan-copy-key", "Копировать", key.clone(), colors, cx);
         let renew = self.button(
             "lan-new-key".into(),
             "Новый ключ",
@@ -479,24 +384,55 @@ impl Settings {
                 this.send(Event::NewApiKey);
             },
         );
-        let key = self.value_row(key, copy, colors);
-        let caption = div()
+        let mut card = div()
+            .mx(px(SIDE))
+            .mb(px(GAP))
+            .p(px(CARD_PADDING))
+            .rounded(px(14.))
+            .bg(colors.surface)
             .flex()
-            .items_center()
-            .justify_between()
+            .flex_col()
             .gap(px(8.))
-            .child(note(
-                colors.muted,
-                "Ключ: в программах OpenAI впишите его как API key.",
-            ))
-            .child(renew);
+            .child(
+                div()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .line_height(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("С другого устройства"),
+                    )
+                    // Taller than the title, so it reaches into the card's padding.
+                    .child(renew.my(px(-7.))),
+            );
+        let addresses = self.state.lan_addresses.clone();
+        if addresses.is_empty() {
+            card = card.child(note(
+                colors.accent_text,
+                "Сеть не найдена: подключите компьютер к домашней сети.",
+            ));
+        }
+        for (index, ip) in addresses.into_iter().enumerate() {
+            card = card.child(self.code_block(
+                format!("lan-address-{index}"),
+                "Скопировать адрес",
+                address(format!("http://{ip}:{port}/v1")),
+                colors,
+                cx,
+            ));
+        }
+        let key = self.state.config.api_key.clone();
+        let key = self.code_block("lan-copy-key", "Скопировать ключ", secret(key), colors, cx);
         Some(
-            card.child(caption)
-                .child(key)
+            card.child(key)
                 .child(note(
                     colors.text,
-                    "Любой в этой сети, у кого есть ключ, может присылать записи на распознавание. \
-                 Соединение не шифруется.",
+                    "Ключ впишите как API key. Любой в этой сети, у кого он есть, может присылать \
+                     записи. Соединение не шифруется.",
                 ))
                 .child(note(
                     colors.muted,
@@ -523,34 +459,157 @@ impl Settings {
             cx,
             |on| Event::Change(Change::Mcp(on)),
         );
-        let program = program();
-        let claude = self.copier(
-            "mcp-claude",
-            "Команда для Claude Code",
-            claude_command(&program),
-            colors,
-            cx,
-        );
-        let json = self.copier(
-            "mcp-json",
-            "JSON для других программ",
-            client_config(&program),
-            colors,
-            cx,
-        );
+        let tab = self.tab();
+        let tabs = self.tabs(tab, colors, cx);
+        let shown = self.tween("mcp-fade", 1.);
+        let content = self.tab_content(tab, colors, cx).opacity(0.2 + 0.8 * shown);
         section
             .child(div().child(
-                "Нейронка получает текст из аудио- или видеофайла на этом компьютере, \
-                 без доступа к микрофону.",
+                "Нейронка получает текст из аудио и видео на этом компьютере. Микрофон ей недоступен.",
             ))
-            .child(div().flex().gap(px(8.)).child(claude).child(json))
-            .child(note(
-                colors.muted,
-                format!("Программа: {}", program.display()),
-            ))
+            .children(self.sent_away(colors))
+            .child(tabs)
+            .child(content)
     }
 
-    /// One installed client: its name, what it has under our name and what can be done.
+    fn entry(&self, client: Client) -> Option<&clients::Entry> {
+        (self.clients.entries.iter().flatten()).find(|e| e.client == client)
+    }
+
+    /// The clients in their order, then the tab of other programs.
+    fn tab(&self) -> usize {
+        self.clients.tab.unwrap_or_else(|| {
+            Client::ALL
+                .iter()
+                .position(|c| {
+                    self.entry(*c)
+                        .is_some_and(|e| e.status != Ok(Status::Missing))
+                })
+                .unwrap_or(0)
+        })
+    }
+
+    /// The segmented choice; a dot marks a connected client.
+    fn tabs(&mut self, tab: usize, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let connected = |client| {
+            self.entry(client)
+                .is_some_and(|e| e.status == Ok(Status::Connected))
+        };
+        let segments = vec![
+            (
+                Client::ClaudeCode.name(),
+                132.,
+                connected(Client::ClaudeCode),
+            ),
+            (Client::Codex.name(), 100., connected(Client::Codex)),
+            ("Другая программа", 156., false),
+        ];
+        let bar = self.segmented("mcp-tab", tab, segments, colors, cx, |this, index, _| {
+            if this.tab() != index {
+                // The new content comes in from faint.
+                this.tweens.insert(
+                    "mcp-fade".into(),
+                    Tween {
+                        from: 0.,
+                        to: 1.,
+                        at: Instant::now(),
+                    },
+                );
+            }
+            this.clients.tab = Some(index);
+            this.clients.confirm = None;
+        });
+        div().flex().child(bar)
+    }
+
+    fn tab_content(&mut self, tab: usize, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let column = div().flex().flex_col().gap(px(8.));
+        let program = program();
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let Some(&client) = Client::ALL.get(tab) else {
+            let block = self.code_block(
+                "mcp-copy-json",
+                "Скопировать настройку",
+                client_config(&program),
+                colors,
+                cx,
+            );
+            return column
+                .child(note(
+                    colors.muted,
+                    "Добавьте в настройки MCP своей программы",
+                ))
+                .child(block);
+        };
+        let code = match client {
+            Client::ClaudeCode => claude_command(&program, home.as_deref()),
+            Client::Codex => codex_command(&program, home.as_deref()),
+        };
+        let block = self.code_block(
+            format!("mcp-copy-{tab}"),
+            "Скопировать команду",
+            code,
+            colors,
+            cx,
+        );
+        let entry = self.entry(client).cloned();
+        let column = match entry {
+            // Not asked yet: hold the place of the button.
+            None => column.child(
+                div()
+                    .h(px(38.))
+                    .flex()
+                    .items_center()
+                    .text_color(colors.muted)
+                    .child("Проверяю…"),
+            ),
+            Some(entry) if entry.status == Ok(Status::Missing) => {
+                return column
+                    .child(note(
+                        colors.muted,
+                        format!("{} здесь не найден. Вставьте в терминале", client.name()),
+                    ))
+                    .child(block);
+            }
+            Some(entry) => {
+                let connected = entry.status == Ok(Status::Connected);
+                let row = self.client_row(&entry, colors, cx);
+                let off = (!self.state.config.mcp).then(|| self.mcp_off(connected, colors, cx));
+                column.children(off).child(row)
+            }
+        };
+        column
+            .child(note(colors.muted, "или вставьте в терминале").pt(px(4.)))
+            .child(block)
+    }
+
+    /// A connected server answers nothing while the switch is off.
+    fn mcp_off(&mut self, connected: bool, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let on = self.button(
+            "client-mcp-on".into(),
+            "Включить MCP",
+            Look::Plain,
+            colors,
+            cx,
+            |this, _, _| this.send(Event::Change(Change::Mcp(true))),
+        );
+        let color = if connected {
+            colors.accent_text
+        } else {
+            colors.muted
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().child(note(
+                color,
+                "MCP выключен: подключённая нейронка не получит ответа.",
+            )))
+            .child(on)
+    }
+
+    /// The state of an installed client and what can be done about it.
     fn client_row(
         &mut self,
         entry: &clients::Entry,
@@ -577,28 +636,49 @@ impl Settings {
             (Ok(_), _) => ("Не подключён".to_string(), false),
             (Err(error), _) => (error.to_string(), true),
         };
-        let mut row = div().flex().items_center().gap(px(8.)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().font_weight(FontWeight::MEDIUM).child(client.name()))
-                .child(note(
-                    if bad {
-                        colors.accent_text
-                    } else {
-                        colors.muted
-                    },
-                    state,
-                ))
-                // A failed call, unless the state line already says the same.
-                .children(
-                    failed
-                        .filter(|error| entry.status != Err(*error) && busy.is_none())
-                        .map(|error| note(colors.accent_text, error.to_string())),
-                ),
-        );
+        let dot = if bad {
+            colors.accent_text
+        } else if entry.status == Ok(Status::Connected) && busy.is_none() {
+            colors.coral
+        } else {
+            faded(colors.muted, 0.45)
+        };
+        let mut row = div()
+            .min_h(px(38.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_shrink_0().size(px(8.)).rounded(px(4.)).bg(dot))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(bad, |d| d.text_color(colors.accent_text))
+                            .child(state),
+                    )
+                    .children(
+                        (self.clients.added
+                            && busy.is_none()
+                            && entry.status == Ok(Status::Connected))
+                        .then(|| {
+                            note(
+                                colors.muted,
+                                "Уже открытые сессии увидят сервер после перезапуска.",
+                            )
+                        }),
+                    )
+                    // A failed call, unless the state line already says the same.
+                    .children(
+                        failed
+                            .filter(|error| entry.status != Err(*error) && busy.is_none())
+                            .map(|error| note(colors.accent_text, error.to_string())),
+                    ),
+            );
         if !confirming {
             let label = match (&entry.status, busy) {
                 (_, Some(_)) => "Подождите…",
@@ -611,7 +691,11 @@ impl Settings {
             let button = self.button(
                 client_button("act", client),
                 label,
-                Look::Plain,
+                if label == "Подключить" {
+                    Look::Primary
+                } else {
+                    Look::Plain
+                },
                 colors,
                 cx,
                 move |this, window, cx| match &status {
@@ -658,71 +742,6 @@ impl Settings {
         ))
     }
 
-    /// The installed clients with their buttons; nothing when there is none.
-    fn clients_section(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let installed: Vec<_> = (self.clients.entries.iter().flatten())
-            .filter(|entry| entry.status != Ok(Status::Missing))
-            .cloned()
-            .collect();
-        if installed.is_empty() {
-            return None;
-        }
-        let connected = installed.iter().any(|e| e.status == Ok(Status::Connected));
-        let mut card = div()
-            .mx(px(SIDE))
-            .mb(px(GAP))
-            .p(px(CARD_PADDING))
-            .rounded(px(14.))
-            .bg(colors.surface)
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .line_height(px(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Подключить нейронку"),
-            );
-        // A connected server answers nothing while the switch is off.
-        if !self.state.config.mcp {
-            let on = self.button(
-                "client-mcp-on".into(),
-                "Включить MCP",
-                Look::Plain,
-                colors,
-                cx,
-                |this, _, _| this.send(Event::Change(Change::Mcp(true))),
-            );
-            let color = if connected {
-                colors.accent_text
-            } else {
-                colors.muted
-            };
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().flex_1().min_w_0().child(note(
-                        color,
-                        "MCP выключен: подключённая нейронка не получит ответа.",
-                    )))
-                    .child(on),
-            );
-        }
-        for entry in &installed {
-            card = card.child(self.client_row(entry, colors, cx));
-        }
-        if self.clients.added {
-            card = card.child(note(
-                colors.muted,
-                "Уже открытые сессии увидят сервер после перезапуска.",
-            ));
-        }
-        Some(card)
-    }
-
     pub(super) fn access_page(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let back = self.back_button(colors, cx);
         let header = page_header(back, "Доступ для программ");
@@ -730,8 +749,7 @@ impl Settings {
         let url = self.url_section(colors, cx);
         let network = self.network_section(colors, cx);
         let mcp = self.mcp_section(colors, cx);
-        let clients = self.clients_section(colors, cx);
-        let blocks = [Some(url), network, Some(mcp), clients];
+        let blocks = [Some(url), network, Some(mcp)];
         let scroll = div()
             .id("access")
             .size_full()
@@ -768,20 +786,5 @@ mod tests {
         ] {
             assert!(parse_port(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn the_copied_commands_name_the_program() {
-        let program = Path::new("/usr/bin/kwispr-live");
-        assert_eq!(
-            claude_command(program),
-            "claude mcp add --scope user kwispr -- /usr/bin/kwispr-live mcp"
-        );
-        assert_eq!(quoted("/home/a b/it's"), r"'/home/a b/it'\''s'");
-        let config: serde_json::Value = serde_json::from_str(&client_config(program)).unwrap();
-        assert_eq!(
-            config["mcpServers"]["kwispr"]["command"],
-            "/usr/bin/kwispr-live"
-        );
     }
 }

@@ -2,7 +2,7 @@
 
 Live dictation for KDE Plasma 6 Wayland. Hold a key and speak: the text grows in an overlay in
 the bottom right corner. Release the key: the cleaned text is pasted into the focused field.
-Recognition is local. GigaAM-v4 (Russian) is the default; other models are downloaded and
+Recognition is local unless you choose [«Через API»](#through-an-api). GigaAM-v4 (Russian) is the default; other models are downloaded and
 chosen in the settings window. This is separate from `kwispr.sh` and KDE Whisper and changes
 nothing of theirs; only the directory of GGUF models is shared.
 
@@ -13,7 +13,7 @@ Needs `parec` and `pactl` (PulseAudio or PipeWire), `ydotool` with `ydotoold` li
 ## Install and run
 
 The Arch package of a Kwispr release installs the app system-wide as `kwispr-live`
-([what it installs, and moving from a per-user install](../../docs/releases.md#live-dictation-arch-package-only)).
+([what it installs, and moving from a per-user install](../../docs/releases.md#live-dictation-arch-package)).
 From a checkout, per user:
 
 ```bash
@@ -59,6 +59,22 @@ kwispr-live --print-config
 kwispr-live [--full-speed] [--model ID] --wav file.wav...   # 16 kHz mono PCM16
 ```
 
+## Audio and video files
+
+«Расшифровать файл…» in the tray, «Аудио и видео в текст» in the window, or
+`kwispr-live --transcribe FILE…`. Files come from the system dialog or by dropping them on the
+page. They are transcribed one at a time with the model that answers other programs, or another
+installed one; dictation goes first. A file with several sound tracks asks which (from 1).
+
+Results are saved as TXT, Markdown, SRT and JSON into a folder of their own under
+`Kwispr/Transcriptions` in the XDG documents folder; nothing is overwritten. The queue lives as
+long as the app: it goes on with the window closed, and a retry continues where it stopped.
+Needs `ffmpeg` and `ffprobe`.
+
+Times are the model's own: words for GigaAM-v4 (both variants), tokens or words for Parakeet,
+segments for Whisper. Qwen3-ASR, Voxtral and Canary give none, so their times are those of the
+pieces of at most 20 s a recording is cut into.
+
 ## Models
 
 The catalogue is `catalog.json`: the live GigaAM-v4, the full GigaAM-v4 and every model of
@@ -96,6 +112,34 @@ GigaAM-v4 is not in the shared catalogue: the older KWispr's engine cannot run i
 - **Threads.** The engine uses 2 threads on a GPU and 4 on the processor; with all of them a
   loaded machine slowed a 5 s phrase many times over, and the texts are the same.
   `KWISPR_ENGINE_THREADS` overrides.
+
+## Through an API
+
+The models page has «Через API» next to the local models: a server recognizes the recording
+after the release. Nothing goes there until it is chosen. Its page holds the kind
+(OpenAI-compatible `/v1/audio/transcriptions`, or OpenRouter chat with audio input), address,
+model, key, language, prompt and vocabulary, and «Проверить», which sends a generated tone,
+never the microphone.
+
+- **Privacy.** While it is chosen, every recording goes to the address shown, and the overlay
+  carries an «API» sign. The key stays in `live.toml` (mode 0600), is hidden by
+  `--print-config`, and never follows a redirect. `http` is accepted only for this computer
+  and private addresses. Proxy variables apply to `https` only, and certificates are checked
+  against the bundled web roots, not the system store.
+- **From Kwispr.** If `config.env` has API settings, «Взять настройки из Kwispr» copies them
+  on that click. The file is only read, and the choice of the API stays yours.
+- **Requests** are built as `kwispr.sh` builds them. Network errors, 408, 429 and 5xx are tried
+  three times with pauses of 1 and 2 s; a wrong key or a bad request fails at once; a time-out
+  (120 s) is not repeated.
+- **Failures.** Nothing is pasted; the recording stays in memory and the tray offers
+  «Повторить последнюю запись». The switch «Если API не отвечает, распознать на компьютере»
+  (off by default) pastes the local model's text instead; then the API gets 20 s plus half
+  the length of the recording.
+- With GigaAM-v4 installed its live text is still shown while the key is held; the API's text
+  is what gets pasted. Cleanup and your words apply to it.
+- [Other programs](#access-for-other-programs) follow the choice: while it is «Через API», it
+  is their default model, listed as `api` in `/v1/models`, and a request naming a local model
+  runs locally. Otherwise only a request naming `api` goes there.
 
 ## Where models run
 
@@ -167,7 +211,8 @@ The icon is a sound wave before a text cursor: plain when ready, coral while rec
 three dots while loading or finishing, an orange "!" on an error (details in the tooltip and
 the first menu line). Plasma colours it for light and dark panels. A left click opens the
 settings. The menu starts and finishes a dictation, cancels it, switches the model, filler removal and
-profanity handling, opens the settings and quits.
+profanity handling, sends a recording to the API again after a failure, opens the settings and
+quits.
 
 ## Settings window
 
@@ -202,6 +247,20 @@ motion off). The stage stops 3 s after the window loses focus.
 The text fields are the app's own (GPUI has none): typing in any layout, composing, selection,
 Ctrl+A/C/X/V, Shift+Insert, word jumps with Ctrl; no undo, no double-click word selection
 and no context menu.
+
+## Updates
+
+A copy that belongs to an installed Kwispr is updated by Kwispr's own updater, `kwispr update`,
+as the KDE tray does it: the Arch package (`/usr/lib/kwispr/live`), or a source install whose
+`install.json` has `options.with_live` (`<prefix>/share/kwispr-live`). The app checks shortly
+after it starts and then daily, never during a dictation; `KWISPR_UPDATE_CHECK=0` in
+`~/.config/kwispr/config.env`, the tray's switch, turns that off. A newer version shows at the
+top of the settings window and in the tray menu. The update starts after a confirmation, a
+source one builds for 10–30 minutes, and at the end the app offers to restart. Any other copy,
+such as the one of `setup-dev.sh`, only shows its version.
+
+To try the interface without a real update, point `KWISPR_LIVE_UPDATER` at a script that stands
+in for `kwispr`.
 
 ## Access for other programs
 
@@ -260,6 +319,9 @@ with open("speech.wav", "rb") as audio:
 - Web pages are refused (`Origin`, `Host`, no CORS headers). On this computer there is no key: any program or
   user of it can connect. Neither audio nor text is kept or logged.
 
+If «Через API» is chosen, requests are recognized [through the API](#through-an-api) unless
+they name a local model, and the page says that recordings go to its address.
+
 ## For AI agents (MCP)
 
 `kwispr-live mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on
@@ -269,13 +331,14 @@ into text. It is a client of the running app over a private socket,
 must be on. The URL switch and port do not matter to it. It needs no display, loads no model,
 logs nothing and never starts the app or touches the microphone.
 
-Under it the page lists Claude Code and Codex, if installed, with «Подключить» and
-«Отключить». They are changed through their own command lines at user scope; an entry named
-`kwispr` that runs something else is replaced only after a confirmation. Sessions already open
-need a restart. The states are asked for when the page opens.
+The MCP card has a tab for Claude Code, Codex and any other program. For the first two, if
+installed, «Подключить» and «Отключить» change them through their own command lines at user
+scope; an entry named `kwispr` that runs something else is replaced only after a confirmation.
+Sessions already open need a restart. The states are asked for when the page opens.
 
-For other clients the page copies both of the following with the real path of the running
-program.
+Each tab also shows what to paste, and a click on the block copies it: a terminal command,
+with the path from `~` when the program is under the home directory, or the JSON with the full
+path. The addresses and the key of the local URL are copied the same way.
 
 Claude Code:
 
@@ -314,8 +377,9 @@ Other clients, in their JSON config (write the full path, `~` is usually not exp
 For developers; the app never shows it to users. `~/.config/kwispr/live.toml`, or
 `--config FILE`. The file is optional and so is every key. `threads`, paths, `device`,
 `gpu_id` and `max_seconds` are set in the file only and need a restart. Edits are read when
-the window is opened or focused. `config.env` is never written; of it, only `KWISPR_MODEL` and
-`KWISPR_MEETING_MODEL` are read, to warn before removing a model.
+the window is opened or focused. `config.env` is never written. `KWISPR_MODEL` and
+`KWISPR_MEETING_MODEL` are read from it to warn before removing a model, and its API settings
+to offer taking them over. The settings of the API are the `[remote]` table.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

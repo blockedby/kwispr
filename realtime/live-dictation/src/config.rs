@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use text_cleanup::ProfanityMode;
 
-use crate::{keys::Hotkey, words::OwnWord};
+use crate::{keys::Hotkey, remote::Remote, words::OwnWord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -83,11 +83,15 @@ pub struct Config {
     pub api_key: String,
     /// AI agents may recognize speech in files, over a private socket.
     pub mcp: bool,
+    /// The model that transcribes files; empty is the one that answers other programs.
+    pub file_model: String,
     /// The user's own words; they apply whether or not the builtin terms do.
     pub words: Vec<OwnWord>,
+    /// Recognition through an API; off unless the user chooses it.
+    pub remote: Remote,
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default()
@@ -143,7 +147,9 @@ impl Default for Config {
             api_lan: false,
             api_key: String::new(),
             mcp: false,
+            file_model: String::new(),
             words: Vec::new(),
+            remote: Remote::default(),
         }
     }
 }
@@ -205,6 +211,9 @@ impl Config {
         let mut shown = self.clone();
         if !shown.api_key.is_empty() {
             shown.api_key = "(hidden)".into();
+        }
+        if !shown.remote.api_key.is_empty() {
+            shown.remote.api_key = "(hidden)".into();
         }
         toml::to_string(&shown).expect("the config serializes")
     }
@@ -281,6 +290,11 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
     );
     change("mcp", old.mcp != new.mcp, value(new.mcp));
     change(
+        "file_model",
+        old.file_model != new.file_model,
+        value(new.file_model.as_str()),
+    );
+    change(
         "compute",
         old.compute != new.compute,
         value(new.compute.as_str()),
@@ -289,6 +303,11 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         "words",
         old.words != new.words,
         value(word_list(&new.words)),
+    );
+    change(
+        "remote",
+        old.remote != new.remote,
+        remote_table(&new.remote),
     );
     if changes.is_empty() {
         return Ok(());
@@ -313,13 +332,20 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let temporary = target.with_extension("toml.tmp");
-    let written = if document.get("api_key").is_some() {
+    let written = if document.get("api_key").is_some() || document.get("remote").is_some() {
         write_private(&temporary, &document.to_string())
     } else {
         std::fs::write(&temporary, document.to_string())
     };
     written.map_err(|e| e.to_string())?;
     std::fs::rename(&temporary, target).map_err(|e| e.to_string())
+}
+
+fn remote_table(remote: &Remote) -> toml_edit::Item {
+    let text = toml::to_string(remote).expect("the settings serialize");
+    let document: toml_edit::DocumentMut = text.parse().expect("they were just written");
+    let table = document.as_table().clone();
+    toml_edit::Item::Table(table)
 }
 
 /// A file with the key in it is for this user only, from its first byte.

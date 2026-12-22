@@ -75,6 +75,8 @@ pub struct Spec {
 pub enum Source {
     Gigaam(ModelDescription, Cuda),
     Gguf(wire::Load),
+    /// Recognizes nothing and only keeps the recording, for the API without a local model.
+    Silent,
 }
 
 impl PartialEq for Source {
@@ -82,6 +84,7 @@ impl PartialEq for Source {
         match (self, other) {
             (Self::Gigaam(a, on), Self::Gigaam(b, to)) => a.directory == b.directory && on == to,
             (Self::Gguf(a), Self::Gguf(b)) => a == b,
+            (Self::Silent, Self::Silent) => true,
             _ => false,
         }
     }

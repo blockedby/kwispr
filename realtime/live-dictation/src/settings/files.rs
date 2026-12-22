@@ -1,0 +1,736 @@
+//! The page of audio and video files: the queue, and the text of one of its files.
+
+use std::{path::PathBuf, process::Command};
+
+use gpui::{ClipboardItem, ExternalPaths, PathPromptOptions, ScrollHandle};
+
+use super::*;
+use crate::{
+    files::{
+        Item, State as FileState,
+        text::{self, Format, Paragraph},
+    },
+    models::Status,
+};
+
+/// What the page keeps between frames.
+#[derive(Default)]
+pub(super) struct FilesView {
+    pub(super) scroll: ScrollHandle,
+    text_scroll: ScrollHandle,
+    /// The file whose text is shown.
+    pub(super) reading: Option<u64>,
+    stamps: bool,
+    /// The paragraphs of the file being read, and what they were made from.
+    cache: Option<(Item, Rc<Vec<Paragraph>>)>,
+    /// What the last button did, and whether it failed.
+    said: Option<(String, bool)>,
+    model_open: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileAction {
+    Add(Vec<PathBuf>),
+    Track(u64, usize),
+    Cancel(u64),
+    Retry(u64),
+    Remove(u64),
+}
+
+fn muted(colors: Palette, text: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .text_color(colors.muted)
+        .child(text.into())
+}
+
+fn block(colors: Palette) -> gpui::Div {
+    div()
+        .mx(px(SIDE))
+        .mb(px(8.))
+        .px(px(CARD_PADDING))
+        .py(px(12.))
+        .rounded(px(14.))
+        .bg(colors.surface)
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+}
+
+fn card_head(item: &Item, colors: Palette) -> gpui::Div {
+    let track = (item.tracks.len() > 1 && item.state != FileState::Choosing)
+        .then(|| format!("дорожка {}", item.track + 1));
+    let length = item.duration_ms.map(text::clock).unwrap_or_default();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(item.name.clone()),
+        )
+        .children(track.map(|t| muted(colors, t)))
+        .child(muted(colors, length))
+}
+
+fn about(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("ещё {} с", seconds.max(1)),
+        60..3600 => format!("ещё {} мин", seconds.div_ceil(60)),
+        _ => format!("ещё {} ч {} мин", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+/// The line under a file's name, and whether it reports a failure.
+fn status(item: &Item) -> (String, bool) {
+    let read = || match item.percent() {
+        Some(percent) => format!("{percent} %"),
+        None => text::clock(item.done_ms),
+    };
+    match &item.state {
+        FileState::Reading => ("Смотрю, что в файле…".into(), false),
+        FileState::Choosing => (
+            "Несколько звуковых дорожек. Какую расшифровать?".into(),
+            false,
+        ),
+        FileState::Waiting => ("В очереди".into(), false),
+        FileState::Running => {
+            let mut line = format!("Расшифровываю · {}", read());
+            if let Some(left) = item.remaining {
+                line.push_str(&format!(" · {}", about(left.as_secs())));
+            }
+            (line, false)
+        }
+        FileState::Done => match (&item.warning, &item.folder) {
+            (Some(warning), _) => (warning.clone(), true),
+            (None, Some(_)) => ("Готово, сохранено в Документы".into(), false),
+            (None, None) => ("Готово, сохраняю…".into(), false),
+        },
+        FileState::Failed(message) if item.done_ms > 0 => {
+            (format!("{message} Сделано {}.", read()), true)
+        }
+        FileState::Failed(message) => (message.clone(), true),
+        FileState::Cancelled if item.done_ms > 0 => (format!("Отменено на {}", read()), false),
+        FileState::Cancelled => ("Отменено".into(), false),
+    }
+}
+
+/// Where the main page's row and the tray learn what the queue is doing.
+pub fn summary(items: &[Item]) -> Option<String> {
+    let running = items.iter().find(|i| i.state == FileState::Running);
+    let waiting = items
+        .iter()
+        .filter(|i| matches!(i.state, FileState::Waiting | FileState::Reading))
+        .count();
+    let mut line = match running {
+        Some(item) => match item.percent() {
+            Some(percent) => format!("Расшифровываю файл: {percent} %"),
+            None => "Расшифровываю файл".into(),
+        },
+        None if waiting > 0 => return Some(format!("Файлов в очереди: {waiting}")),
+        None => return None,
+    };
+    if waiting > 0 {
+        line.push_str(&format!(" · ещё {waiting} в очереди"));
+    }
+    Some(line)
+}
+
+impl Settings {
+    fn file(&mut self, action: FileAction) {
+        self.files.said = None;
+        self.send(Event::File(action));
+    }
+
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Расшифровать".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update(cx, |this, cx| {
+                match chosen {
+                    Ok(Ok(Some(paths))) => this.file(FileAction::Add(paths)),
+                    Ok(Ok(None)) => {}
+                    _ => {
+                        this.files.said = Some((
+                            "Не открылся системный диалог. Перетащите файлы в окно.".into(),
+                            true,
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_as(&mut self, id: u64, format: Format, cx: &mut Context<Self>) {
+        let Some(item) = self.state.files.iter().find(|i| i.id == id).cloned() else {
+            return;
+        };
+        let content = text::render(
+            format,
+            &item.name,
+            &item.phrases,
+            &self.vocabulary,
+            self.files.stamps,
+        );
+        let stem = std::path::Path::new(&item.name)
+            .file_stem()
+            .map_or_else(|| item.name.clone(), |s| s.to_string_lossy().into());
+        let folder = item
+            .folder
+            .or_else(|| item.path.parent().map(PathBuf::from))
+            .unwrap_or_default();
+        let name = format!("{stem}.{}", format.extension());
+        let chosen = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let said = match chosen.await {
+                Ok(Ok(Some(path))) => Some(match text::write_new(&path, &content) {
+                    Ok(path) => (format!("Сохранено: {}", path.display()), false),
+                    Err(error) => (text::save_message(&error), true),
+                }),
+                Ok(Ok(None)) => None,
+                _ => Some(("Не открылся системный диалог сохранения.".into(), true)),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.files.said = said;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn read_file(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let left = self.files.reading;
+        self.files.reading = id;
+        self.files.said = None;
+        self.files.cache = None;
+        self.files.text_scroll.set_offset(point(px(0.), px(0.)));
+        let focus: SharedString = match (id, left) {
+            (Some(_), _) => "back".into(),
+            (None, Some(left)) => format!("file-read-{left}").into(),
+            (None, None) => "back".into(),
+        };
+        let handle = self.handle(&focus, cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Escape on the text of a file goes back to the list.
+    pub(super) fn stop_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let reading = self.page && self.sub == Sub::Files && self.files.reading.is_some();
+        if reading {
+            self.read_file(None, window, cx);
+        }
+        reading
+    }
+
+    /// The control of the main page that leads here; it tells how far the queue is.
+    pub(super) fn files_button(
+        &mut self,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let running = (self.state.files.iter()).find(|i| i.state == FileState::Running);
+        let waiting = (self.state.files.iter()).any(Item::active);
+        let label = match running.and_then(Item::percent) {
+            Some(percent) => format!("Идёт: {percent} %  ›"),
+            None if waiting => "В очереди  ›".into(),
+            None => "Расшифровать…  ›".into(),
+        };
+        self.button(
+            "files-open".into(),
+            label,
+            Look::Plain,
+            colors,
+            cx,
+            |this, window, cx| this.show_page(Some(Sub::Files), window, cx),
+        )
+        .h(px(36.))
+    }
+
+    pub(super) fn files_page(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let reading = self
+            .files
+            .reading
+            .and_then(|id| self.state.files.iter().find(|i| i.id == id))
+            .cloned();
+        let page = match reading {
+            Some(item) => self.text_page(item, colors, cx),
+            None => {
+                self.files.reading = None;
+                self.queue_page(colors, cx)
+            }
+        };
+        // Files can be dropped anywhere on the page.
+        page.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+            this.read_file(None, window, cx);
+            this.file(FileAction::Add(paths.paths().to_vec()));
+        }))
+        .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(faded(colors.coral, 0.12)))
+    }
+
+    fn model_choice(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let installed: Vec<(String, String)> = self
+            .state
+            .models
+            .iter()
+            .filter(|r| r.status == Status::Installed)
+            .map(|r| (r.id.clone(), r.name.clone()))
+            .collect();
+        let chosen = self.state.config.file_model.clone();
+        let current = installed
+            .iter()
+            .find(|m| m.0 == chosen)
+            .map(|m| m.1.clone());
+        let default = match &self.state.files_default {
+            Some(name) => format!("По умолчанию: {name}"),
+            None => "По умолчанию".into(),
+        };
+        let open = self.files.model_open;
+        let head = self.button(
+            "file-model".into(),
+            format!(
+                "{} {}",
+                current.clone().unwrap_or_else(|| default.clone()),
+                if open { "▲" } else { "▼" }
+            ),
+            Look::Plain,
+            colors,
+            cx,
+            |this, _, _| this.files.model_open = !this.files.model_open,
+        );
+        let mut column = div().flex().flex_col().items_start().gap(px(6.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(muted(colors, "Модель"))
+                .child(head),
+        );
+        if open {
+            let mut choices = vec![(String::new(), default)];
+            choices.extend(installed);
+            let mut list = div().flex().flex_wrap().gap(px(6.));
+            for (index, (id, name)) in choices.into_iter().enumerate() {
+                let selected = current.is_none() && id.is_empty() || id == chosen;
+                let look = if selected { Look::Primary } else { Look::Plain };
+                list = list.child(self.button(
+                    format!("file-model-{index}"),
+                    name,
+                    look,
+                    colors,
+                    cx,
+                    move |this, _, _| {
+                        this.files.model_open = false;
+                        this.send(Event::Change(Change::FileModel(id.clone())));
+                    },
+                ));
+            }
+            column = column.child(list);
+        }
+        column
+    }
+
+    fn queue_page(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let back = self.back_button(colors, cx);
+        let header = page_header(back, "Расшифровка файлов");
+        let add = self.button(
+            "files-add".into(),
+            "Выбрать файлы…",
+            Look::Primary,
+            colors,
+            cx,
+            |this, _, cx| this.pick_files(cx),
+        );
+        let empty = self.state.files.is_empty();
+        let model = self.model_choice(colors, cx);
+        let title = div()
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("Перетащите сюда аудио или видео");
+        let hint = muted(
+            colors,
+            "Голосовые сообщения, записи звонков, ролики. Из видео берётся только звук.",
+        );
+        let drop = div()
+            .mx(px(SIDE))
+            .mb(px(8.))
+            .px(px(CARD_PADDING))
+            .rounded(px(14.))
+            .border_1()
+            .border_dashed()
+            .border_color(faded(colors.muted, 0.45))
+            .flex()
+            .items_center();
+        // Large while it is all there is; a row once there are files.
+        let drop = if empty {
+            drop.py(px(56.))
+                .flex_col()
+                .gap(px(10.))
+                .child(title)
+                .child(hint)
+                .child(add)
+        } else {
+            drop.py(px(12.))
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(title)
+                        .child(hint),
+                )
+                .child(add)
+        };
+        let said = self.files.said.clone().map(|(text, bad)| {
+            muted(colors, text)
+                .mx(px(SIDE + CARD_PADDING))
+                .mb(px(8.))
+                .when(bad, |d| d.text_color(colors.accent_text))
+        });
+        let mut list: Vec<AnyElement> = vec![
+            drop.into_any_element(),
+            div()
+                .mx(px(SIDE + CARD_PADDING))
+                .mb(px(12.))
+                .child(model)
+                .into_any_element(),
+        ];
+        list.extend(said.map(IntoElement::into_any_element));
+        // The newest first: that is the one just added.
+        for item in self.state.files.clone().into_iter().rev() {
+            list.push(self.file_card(&item, colors, cx).into_any_element());
+        }
+        let scroll = div()
+            .id("files")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.files.scroll)
+            .flex()
+            .flex_col()
+            .children(list.into_iter().map(|row| div().flex_shrink_0().child(row)));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(faded_end(scroll, colors))
+    }
+
+    fn file_card(&mut self, item: &Item, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let id = item.id;
+        let (line, bad) = status(item);
+        let mut card = block(colors).child(card_head(item, colors));
+        let share = item
+            .duration_ms
+            .map(|whole| (item.done_ms as f32 / whole.max(1) as f32).min(1.));
+        if item.state == FileState::Running || item.done_ms > 0 && item.state != FileState::Done {
+            let fill = if item.state == FileState::Running {
+                colors.coral
+            } else {
+                colors.muted
+            };
+            card = card.child(
+                div().h(px(4.)).rounded(px(2.)).bg(colors.raised).child(
+                    div()
+                        .h_full()
+                        .rounded(px(2.))
+                        .bg(fill)
+                        .w(gpui::relative(share.unwrap_or(0.))),
+                ),
+            );
+        }
+        let mut choices = div().flex().flex_wrap().gap(px(6.));
+        if item.state == FileState::Choosing {
+            for (index, title) in item.tracks.iter().enumerate() {
+                let label = if title.is_empty() {
+                    format!("Дорожка {}", index + 1)
+                } else {
+                    format!("Дорожка {}: {title}", index + 1)
+                };
+                choices = choices.child(self.button(
+                    format!("file-track-{id}-{index}"),
+                    label,
+                    Look::Plain,
+                    colors,
+                    cx,
+                    move |this, _, _| this.file(FileAction::Track(id, index)),
+                ));
+            }
+        }
+        let mut buttons = div().flex().flex_shrink_0().gap(px(4.));
+        if !item.phrases.is_empty() {
+            let (label, look) = if item.state == FileState::Done {
+                ("Открыть текст", Look::Plain)
+            } else {
+                ("Читать", Look::Quiet)
+            };
+            buttons = buttons.child(self.button(
+                format!("file-read-{id}"),
+                label,
+                look,
+                colors,
+                cx,
+                move |this, window, cx| this.read_file(Some(id), window, cx),
+            ));
+        }
+        let unsaved = item.state == FileState::Done
+            && item.folder.is_none()
+            && item.warning.is_some()
+            && !item.phrases.is_empty();
+        if unsaved || matches!(item.state, FileState::Failed(_) | FileState::Cancelled) {
+            let label = if unsaved {
+                "Сохранить ещё раз"
+            } else {
+                "Повторить"
+            };
+            buttons = buttons.child(self.button(
+                format!("file-retry-{id}"),
+                label,
+                Look::Plain,
+                colors,
+                cx,
+                move |this, _, _| this.file(FileAction::Retry(id)),
+            ));
+        }
+        let cancels = item.active() || item.state == FileState::Choosing;
+        buttons = buttons.child(self.button(
+            format!("file-drop-{id}"),
+            if cancels {
+                "Отменить"
+            } else {
+                "Убрать"
+            },
+            Look::Quiet,
+            colors,
+            cx,
+            move |this, _, _| {
+                this.file(if cancels {
+                    FileAction::Cancel(id)
+                } else {
+                    FileAction::Remove(id)
+                })
+            },
+        ));
+        if item.state == FileState::Choosing {
+            // Cancel stands at the end of the choices' own heading.
+            return block(colors)
+                .child(card_head(item, colors))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(muted(colors, line.clone()).text_color(colors.text).flex_1())
+                        .child(buttons),
+                )
+                .child(choices);
+        }
+        let status = muted(colors, line).when(bad, |d| d.text_color(colors.accent_text));
+        card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().flex_1().min_w_0().child(status))
+                .child(buttons),
+        )
+    }
+
+    fn text_page(&mut self, item: Item, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let id = item.id;
+        let back = self
+            .pressable("back", colors, cx, |this, window, cx| {
+                this.read_file(None, window, cx)
+            })
+            .size(px(36.))
+            .flex_shrink_0()
+            .rounded(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(move |style| style.bg(colors.raised))
+            .child(models::arrow(colors.text));
+        let header = div()
+            .flex_shrink_0()
+            .px(px(SIDE - 2.))
+            .pb(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(back)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(20.))
+                    .line_height(px(26.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(item.name.clone()),
+            );
+        let paragraphs = match &self.files.cache {
+            Some((made_from, paragraphs)) if *made_from == item => paragraphs.clone(),
+            _ => {
+                let made = Rc::new(text::paragraphs(&item.phrases, &self.vocabulary));
+                self.files.cache = Some((item.clone(), made.clone()));
+                made
+            }
+        };
+        let stamps = self.files.stamps;
+        let toggle = self
+            .pressable("file-stamps", colors, cx, |this, _, _| {
+                this.files.stamps = !this.files.stamps
+            })
+            .h(px(BUTTON_HEIGHT))
+            .px(px(12.))
+            .rounded(px(18.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(div().size(px(8.)).rounded(px(4.)).bg(if stamps {
+                colors.coral
+            } else {
+                faded(colors.muted, 0.4)
+            }))
+            .child("Время");
+        let copy = self.button(
+            "file-copy".into(),
+            "Копировать",
+            Look::Primary,
+            colors,
+            cx,
+            move |this, _, cx| {
+                if let Some(item) = this.state.files.iter().find(|i| i.id == id) {
+                    let text = text::plain(&item.phrases, &this.vocabulary, this.files.stamps);
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    this.files.said = Some(("Скопировано".into(), false));
+                }
+            },
+        );
+        let mut tools = div()
+            .flex_shrink_0()
+            .mx(px(SIDE))
+            .mb(px(8.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(copy)
+            .child(toggle)
+            .child(div().flex_1())
+            .child(muted(colors, "Сохранить как"));
+        for (label, format) in [
+            ("TXT", Format::Txt),
+            ("Markdown", Format::Markdown),
+            ("SRT", Format::Srt),
+        ] {
+            tools = tools.child(self.button(
+                format!("file-save-{}", format.extension()),
+                label,
+                Look::Plain,
+                colors,
+                cx,
+                move |this, _, cx| this.save_as(id, format, cx),
+            ));
+        }
+        if let Some(folder) = item.folder.clone() {
+            tools = tools.child(self.button(
+                "file-folder".into(),
+                "Открыть папку",
+                Look::Quiet,
+                colors,
+                cx,
+                move |this, _, _| {
+                    match Command::new("xdg-open").arg(&folder).spawn() {
+                        // Waited for, so that it does not stay behind as a zombie.
+                        Ok(mut child) => {
+                            std::thread::spawn(move || child.wait());
+                        }
+                        Err(_) => {
+                            this.files.said = Some((format!("Папка: {}", folder.display()), false));
+                        }
+                    }
+                },
+            ));
+        }
+        let note = self
+            .files
+            .said
+            .clone()
+            .or_else(|| (item.state != FileState::Done).then(|| status(&item)));
+        let note = note.map(|(text, bad)| {
+            muted(colors, text)
+                .flex_shrink_0()
+                .mx(px(SIDE + CARD_PADDING))
+                .mb(px(8.))
+                .when(bad, |d| d.text_color(colors.accent_text))
+        });
+        let rows = paragraphs.iter().map(|p| {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .gap(px(12.))
+                .when(stamps, |row| {
+                    row.child(
+                        muted(colors, text::clock(p.start_ms))
+                            .w(px(52.))
+                            .flex_shrink_0()
+                            .pt(px(3.)),
+                    )
+                })
+                // A speaker's name will stand above the text.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(15.))
+                        .line_height(px(24.))
+                        .child(p.text.clone()),
+                )
+        });
+        let scroll = div()
+            .id("file-text")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.files.text_scroll)
+            .px(px(CARD_PADDING + 2.))
+            .py(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .children(rows);
+        let sheet = div()
+            .flex_1()
+            .min_h_0()
+            .mx(px(SIDE))
+            .mb(px(SIDE))
+            .rounded(px(14.))
+            .bg(colors.surface)
+            .child(scroll);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(tools)
+            .children(note)
+            .child(sheet)
+    }
+}

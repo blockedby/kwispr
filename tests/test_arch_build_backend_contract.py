@@ -282,6 +282,8 @@ class ArchBuildBackendContractTest(unittest.TestCase):
                 "KWISPR_KDE_BINARY": str(self.fake_kde),
                 "KWISPR_LOCAL_STT_RELEASE_DIR": str(self.release),
                 "KWISPR_INSTALL_NO_SYSTEMD": "1",
+                # No Plasma session: Kwispr Live has tests of its own.
+                "KWISPR_LIVE_SESSIONS_DIR": str(self.root / "no-sessions"),
                 "KWISPR_PACMAN_BIN": str(self.bin / "pacman"),
                 "KWISPR_SUDO_BIN": str(self.bin / "sudo"),
                 "FAKE_PACMAN_STATE": str(self.state_path),

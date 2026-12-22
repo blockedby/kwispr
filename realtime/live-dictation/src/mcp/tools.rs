@@ -72,6 +72,8 @@ pub fn find(name: &str) -> Option<Tool> {
 
 pub fn list() -> Value {
     let annotations = json!({"readOnlyHint": true, "openWorldHint": false});
+    // It may reach the user's API.
+    let sends = json!({"readOnlyHint": true, "openWorldHint": true});
     json!([
         {
             "name": "transcribe_audio",
@@ -79,8 +81,9 @@ pub fn list() -> Value {
             "description": "Turn the speech in a local audio or video file (voice message, \
                 meeting recording, podcast, screen capture) into text. Use it whenever you need \
                 the words said in a file on this computer. Returns the whole transcript as plain \
-                text, without timestamps or speaker names. Recognition runs on this computer: \
-                the audio is not uploaded anywhere. Long files are handled; they can take \
+                text, without timestamps or speaker names. Recognition runs on this computer, \
+                unless the user has chosen recognition through an API in Kwispr Live: then the \
+                audio is uploaded to that API, and list_models shows `api` as the default. Long files are handled; they can take \
                 minutes. Needs the Kwispr Live app running with «MCP для нейронок» \
                 switched on. The default model recognizes Russian; see list_models for others. \
                 It cannot record from a microphone.",
@@ -104,7 +107,7 @@ pub fn list() -> Value {
                 "required": ["path"],
                 "additionalProperties": false,
             },
-            "annotations": annotations,
+            "annotations": sends,
         },
         {
             "name": "list_models",

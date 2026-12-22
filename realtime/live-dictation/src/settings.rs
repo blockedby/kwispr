@@ -3,11 +3,15 @@
 //! every choice back as an event; it keeps no settings of its own.
 
 mod access;
+mod api;
+mod code;
 mod controls;
 mod dictionary;
 mod field;
+mod files;
 mod models;
 mod stage;
+mod update;
 
 use std::{
     cell::Cell,
@@ -44,6 +48,7 @@ use crate::{
 };
 use dictionary::Editor;
 use field::Field;
+pub use files::{FileAction, summary as files_summary};
 use models::{Look, faded_end, page_header};
 
 const TITLE: &str = "Настройки диктовки";
@@ -60,6 +65,8 @@ const SIDE: f32 = 16.;
 const GAP: f32 = 12.;
 const CARD_PADDING: f32 = 14.;
 const DELAY_STEP: u64 = 50;
+/// The height of a button.
+const BUTTON_HEIGHT: f32 = 36.;
 const DELAY_MAX: u64 = 1000;
 /// Bars of the microphone check.
 const BARS: usize = 40;
@@ -123,10 +130,25 @@ pub struct State {
     pub port_instead: Option<u16>,
     /// The name of the model that answers requests from other programs.
     pub answers: Option<String>,
+    /// The name of the model that files go to unless another is chosen.
+    pub files_default: Option<String>,
     /// Where other devices find the URL; empty unless the network is chosen.
     pub lan_addresses: Vec<std::net::Ipv4Addr>,
+    /// The files to transcribe, the oldest first.
+    pub files: Vec<crate::files::Item>,
+    /// Grows when the app wants the page of files shown.
+    pub show_files: u64,
     /// Why the live model is not on the chosen card.
     pub note: Option<String>,
+    /// Newer versions of the program.
+    pub update: crate::update::Status,
+    /// The window is wanted on the update page; the number grows with every request.
+    pub update_asked: Option<u64>,
+    /// Kwispr has API settings to take over; whether its server is on this computer.
+    pub kwispr: Option<bool>,
+    pub imports: u64,
+    /// «Проверить»: under way, or its outcome.
+    pub check: Option<Option<Result<(), String>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +164,9 @@ enum Sub {
     Models,
     Words,
     Access,
+    Update,
+    Api,
+    Files,
 }
 
 struct Tween {
@@ -167,6 +192,8 @@ pub struct Settings {
     probe: Entity<Field>,
     editor: Option<Editor>,
     access_scroll: ScrollHandle,
+    api: api::Fields,
+    files: files::FilesView,
     /// The port of the local URL, as it is being typed.
     port: Entity<Field>,
     port_problem: Option<&'static str>,
@@ -229,7 +256,14 @@ fn is_dark(appearance: WindowAppearance) -> bool {
 
 impl Settings {
     fn new(state: State, sender: Sender, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let page = state.show_models > 0;
+        let page = state.show_models > 0 || state.update_asked.is_some() || state.show_files > 0;
+        let sub = if state.update_asked.is_some() {
+            Sub::Update
+        } else if state.show_files > 0 {
+            Sub::Files
+        } else {
+            Sub::Models
+        };
         let root = cx.focus_handle();
         window.focus(&root, cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
@@ -268,13 +302,15 @@ impl Settings {
         Self {
             state,
             sender,
-            sub: Sub::Models,
+            sub,
             words_scroll: ScrollHandle::new(),
             written,
             heard,
             probe,
             editor: None,
             access_scroll: ScrollHandle::new(),
+            api: api::Fields::new(&mut subscriptions, cx),
+            files: Default::default(),
             port,
             port_problem: None,
             clients: Default::default(),
@@ -332,6 +368,15 @@ impl Settings {
             self.page = true;
             self.sub = Sub::Models;
         }
+        if state.update_asked != self.state.update_asked && state.update_asked.is_some() {
+            self.page = true;
+            self.sub = Sub::Update;
+        }
+        if state.show_files != self.state.show_files {
+            self.page = true;
+            self.sub = Sub::Files;
+            self.files.reading = None;
+        }
         if state.config.words != self.state.config.words {
             self.removing = None;
         }
@@ -342,7 +387,12 @@ impl Settings {
         if !self.vocabulary.built_from(&state.config) {
             self.vocabulary = Vocabulary::new(&state.config);
         }
+        let imported = state.imports != self.state.imports
+            || state.config.remote.kind != self.state.config.remote.kind;
         self.state = state;
+        if imported {
+            self.fill_api(cx);
+        }
         cx.notify();
     }
 
@@ -452,6 +502,9 @@ impl Settings {
             return;
         }
         let Some((id, _)) = focused else { return };
+        if self.page && matches!(self.sub, Sub::Update | Sub::Api) {
+            return;
+        }
         if self.page {
             if let Some((_, child)) = self
                 .row_at
@@ -487,12 +540,18 @@ impl Settings {
         if page == Some(Sub::Access) {
             self.reset_access(cx);
         }
+        if page == Some(Sub::Api) {
+            self.fill_api(cx);
+        }
         // The control exists from the next frame on; its handle now.
         let id: SharedString = match (page, left) {
             (Some(_), _) => "back",
             (None, Sub::Models) => "change-model",
             (None, Sub::Words) => "words-open",
             (None, Sub::Access) => "access-open",
+            (None, Sub::Update) => "update-open",
+            (None, Sub::Api) => "change-model",
+            (None, Sub::Files) => "files-open",
         }
         .into();
         let handle = self.handle(&id, cx);
@@ -624,8 +683,10 @@ impl Settings {
                     self.stop_deleting(window, cx);
                 } else if self.clients.confirm.is_some() {
                     self.keep_client(window, cx);
+                } else if self.stop_reading(window, cx) {
                 } else if self.page {
-                    self.show_page(None, window, cx);
+                    let to = (self.sub == Sub::Api).then_some(Sub::Models);
+                    self.show_page(to, window, cx);
                 } else if !self.close_menu(window, cx) {
                     window.remove_window();
                 }
@@ -727,7 +788,14 @@ impl Settings {
                     .font_weight(FontWeight::MEDIUM)
                     .child(TITLE),
             )
-            .child(close)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(self.version_control(colors, cx))
+                    .child(close),
+            )
     }
 
     /// The panel with its shadow and the invisible resize edges around it.
@@ -852,6 +920,9 @@ impl Render for Settings {
             Sub::Models => self.models_page(colors, cx),
             Sub::Words => self.words_page(colors, cx),
             Sub::Access => self.access_page(colors, cx),
+            Sub::Update => self.update_page(colors, cx),
+            Sub::Api => self.api_page(colors, cx),
+            Sub::Files => self.files_page(colors, cx),
         });
         let at = |offset: f32| {
             div()
