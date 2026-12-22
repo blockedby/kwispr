@@ -32,6 +32,7 @@ build() {
 # The unpacked directory of a crates.io dependency.
 crate_dir() {
   cargo metadata --format-version 1 --locked --manifest-path "$manifest" \
+      --filter-platform x86_64-unknown-linux-gnu \
       --features speech-core/transcribe-cpp |
     python3 -c 'import json, os, sys
 found = [p for p in json.load(sys.stdin)["packages"] if p["name"] == sys.argv[1]]

@@ -36,7 +36,7 @@ sha256sums=('@SOURCE_SHA256@'
 prepare() {
   cd "kwispr-@SOURCE_VERSION@"
   cargo fetch --locked --manifest-path rust-local-stt/Cargo.toml
-  cargo fetch --locked --manifest-path realtime/Cargo.toml
+  cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path realtime/Cargo.toml
 }
 
 build() {
