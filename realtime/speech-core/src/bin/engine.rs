@@ -7,7 +7,7 @@ use std::{
 };
 
 use speech_core::{
-    cpp::{devices, CppSession},
+    cpp::{devices, CppDiarizer, CppSession},
     remote::LoadError,
     wire, StreamingSession,
 };
@@ -69,6 +69,23 @@ fn load_gigaam(request: wire::LoadGigaam) -> speech_core::Result<Box<dyn Streami
     })
 }
 
+fn diarize(diarizer: &mut CppDiarizer, kind: u8, payload: &[u8]) -> (u8, Vec<u8>) {
+    let result = match kind {
+        wire::PUSH => diarizer
+            .push(&wire::decode_samples(payload))
+            .map(|()| Vec::new()),
+        wire::FINISH => diarizer.finish().map(|turns| wire::encode_turns(&turns)),
+        _ => {
+            diarizer.reset();
+            Ok(Vec::new())
+        }
+    };
+    match result {
+        Ok(payload) => (wire::OK, payload),
+        Err(error) => (wire::FAILED, error.to_string().into_bytes()),
+    }
+}
+
 fn main() -> io::Result<()> {
     // The window lists them; one line each, best first.
     if std::env::args().any(|a| a == "--devices") {
@@ -83,15 +100,37 @@ fn main() -> io::Result<()> {
     // SAFETY: fd 0 is stdin, read only here.
     let mut requests = BufReader::new(unsafe { std::fs::File::from_raw_fd(0) });
     let mut session: Option<Box<dyn StreamingSession>> = None;
+    // At most one of the two is loaded.
+    let mut diarizer: Option<CppDiarizer> = None;
     loop {
         let (kind, payload) = match wire::read(&mut requests) {
             Ok(frame) => frame,
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
             Err(error) => return Err(error),
         };
+        if matches!(kind, wire::LOAD | wire::LOAD_GIGAAM | wire::LOAD_DIARIZER) {
+            session = None;
+            diarizer = None;
+        }
+        if let (Some(diarizer), wire::PUSH | wire::FINISH | wire::RESET) = (&mut diarizer, kind) {
+            let (kind, payload) = diarize(diarizer, kind, &payload);
+            wire::write(&mut replies, kind, &payload)?;
+            continue;
+        }
         let (kind, payload) = match (kind, &mut session) {
+            (wire::LOAD_DIARIZER, _) => {
+                match wire::Load::decode(&payload).map(|request| CppDiarizer::load(&request)) {
+                    Some(Ok(loaded)) => {
+                        let device = loaded.info().encode().into_bytes();
+                        diarizer = Some(loaded);
+                        (wire::OK, device)
+                    }
+                    Some(Err(LoadError::NoMemory(m))) => (wire::NO_MEMORY, m.into_bytes()),
+                    Some(Err(error)) => (wire::FAILED, error.to_string().into_bytes()),
+                    None => (wire::FAILED, b"bad request".to_vec()),
+                }
+            }
             (wire::LOAD, _) => {
-                session = None;
                 match wire::Load::decode(&payload).map(|request| CppSession::load(&request)) {
                     Some(Ok(loaded)) => {
                         let device = loaded.info().encode().into_bytes();
@@ -103,17 +142,14 @@ fn main() -> io::Result<()> {
                     None => (wire::FAILED, b"bad request".to_vec()),
                 }
             }
-            (wire::LOAD_GIGAAM, _) => {
-                session = None;
-                match wire::LoadGigaam::decode(&payload).map(load_gigaam) {
-                    Some(Ok(loaded)) => {
-                        session = Some(loaded);
-                        (wire::OK, Vec::new())
-                    }
-                    Some(Err(error)) => (wire::FAILED, error.to_string().into_bytes()),
-                    None => (wire::FAILED, b"bad request".to_vec()),
+            (wire::LOAD_GIGAAM, _) => match wire::LoadGigaam::decode(&payload).map(load_gigaam) {
+                Some(Ok(loaded)) => {
+                    session = Some(loaded);
+                    (wire::OK, Vec::new())
                 }
-            }
+                Some(Err(error)) => (wire::FAILED, error.to_string().into_bytes()),
+                None => (wire::FAILED, b"bad request".to_vec()),
+            },
             (wire::RESET, Some(session)) => {
                 session.reset();
                 (wire::OK, Vec::new())

@@ -3,6 +3,7 @@
 //! than that. It outlives the window.
 
 pub mod media;
+pub mod speakers;
 #[cfg(test)]
 mod tests;
 pub mod text;

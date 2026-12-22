@@ -41,10 +41,22 @@ fn ends_sentence(text: &str) -> bool {
 
 /// Adds words to the phrases collected so far.
 pub fn extend(phrases: &mut Vec<Phrase>, words: &[Word]) {
-    for word in words.iter().filter(|w| !w.text.is_empty()) {
+    extend_speaking(phrases, words, &[]);
+}
+
+/// The same with the speaker of every word, as `speakers::assign` tells them: a phrase is
+/// one person's.
+pub fn extend_speaking(phrases: &mut Vec<Phrase>, words: &[Word], speakers: &[Option<u32>]) {
+    let speakers = speakers.iter().copied().chain(std::iter::repeat(None));
+    for (word, speaker) in words
+        .iter()
+        .zip(speakers)
+        .filter(|(w, _)| !w.text.is_empty())
+    {
         match phrases.last_mut() {
             Some(last)
-                if !ends_sentence(&last.text)
+                if last.speaker == speaker
+                    && !ends_sentence(&last.text)
                     && word.start_ms.saturating_sub(last.end_ms) < PHRASE_PAUSE
                     && last.text.chars().count() + word.text.chars().count() < PHRASE_CHARS
                     && word.end_ms.saturating_sub(last.start_ms) <= PHRASE_MS =>
@@ -57,7 +69,7 @@ pub fn extend(phrases: &mut Vec<Phrase>, words: &[Word]) {
                 start_ms: word.start_ms,
                 end_ms: word.end_ms,
                 text: word.text.clone(),
-                speaker: None,
+                speaker,
             }),
         }
     }
@@ -370,6 +382,28 @@ mod tests {
         assert!(srt.contains("3\n01:02:03,004 --> 01:02:03,204\nКонец\n\n"));
         let text = plain(&sample(), &vocabulary, true);
         assert_eq!(text, "[00:00] Привет. Это проверка.\n\n[1:02:03] Конец");
+    }
+
+    #[test]
+    fn a_change_of_speaker_ends_a_phrase_and_a_paragraph() {
+        let mut phrases = Vec::new();
+        extend_speaking(
+            &mut phrases,
+            &[
+                word(0, 200, "а"),
+                word(200, 400, "потом"),
+                word(400, 600, "нет"),
+            ],
+            &[Some(1), Some(1), Some(2)],
+        );
+        let said: Vec<_> = phrases
+            .iter()
+            .map(|p| (p.speaker, p.text.as_str()))
+            .collect();
+        assert_eq!(said, [(Some(1), "а потом"), (Some(2), "нет")]);
+        let paragraphs = paragraphs(&phrases, &Vocabulary::new(&Config::default()));
+        assert_eq!(paragraphs.len(), 2);
+        assert_eq!(paragraphs[1].speaker, Some(2));
     }
 
     #[test]

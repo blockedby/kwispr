@@ -17,6 +17,11 @@ partials, the others recognize in `finish` (`live()` tells which). `remote` is t
 the compute devices (`kwispr-engine --devices`) and remembers a chosen one. The engine's
 libraries are gathered into `target/<profile>/engine-lib`; put that on `LD_LIBRARY_PATH`.
 
+`cpp::CppDiarizer` (and `remote::RemoteDiarizer` over the same process) tells who speaks
+when, with a diarization GGUF such as Nemotron-3-Diarization: up to 8 speakers. Audio is pushed
+in pieces and is not kept, so there is no length limit and speaker ids hold for the whole
+recording. `finish` returns the `Turn`s; the model takes no speaker count.
+
 ## Build and test
 
 It is a member of the `realtime/` workspace; from there:

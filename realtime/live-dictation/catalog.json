@@ -490,5 +490,28 @@
     }
    ]
   }
+ ],
+ "helpers": [
+  {
+   "id": "nemotron-3-diarization",
+   "name": "Различение говорящих",
+   "group": "more",
+   "live": false,
+   "kind": "gguf",
+   "description": "Отмечает, кто говорит, в записях до 8 человек. Сама текст не распознаёт.",
+   "languages": "не зависит от языка",
+   "memory_mib": 800,
+   "revision": "dfb4385f5adcd8a108821404b787dbf3835b4590",
+   "urls": [
+    "https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf/resolve/dfb4385f5adcd8a108821404b787dbf3835b4590/Nemotron-3-Diarization-Q8_0.gguf"
+   ],
+   "parts": [
+    {
+     "name": "Nemotron-3-Diarization-Q8_0.gguf",
+     "size": 108664384,
+     "sha256": "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028"
+    }
+   ]
+  }
  ]
 }

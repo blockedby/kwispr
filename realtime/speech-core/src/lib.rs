@@ -29,6 +29,15 @@ pub struct Word {
     pub end_ms: u64,
 }
 
+/// A stretch in which one speaker talks. Stretches of different speakers may overlap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn {
+    /// Stays the same person through the whole recording.
+    pub speaker: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
 /// Identifies a caption across revisions. `generation` grows on every reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SegmentId {

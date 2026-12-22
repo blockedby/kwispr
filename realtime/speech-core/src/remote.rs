@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{device, wire, Error, Event, StreamingSession};
+use crate::{device, wire, Error, Event, StreamingSession, Turn};
 
 /// Loading reads gigabytes and compiles shaders.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -243,7 +243,8 @@ impl RemoteSession {
         reply
     }
 
-    fn events(&mut self, kind: u8, payload: &[u8]) -> crate::Result<Vec<Event>> {
+    /// The payload of a successful reply.
+    fn reply(&mut self, kind: u8, payload: &[u8]) -> crate::Result<Vec<u8>> {
         let (kind, payload) = self
             .ask(kind, payload, self.reply_timeout)
             .map_err(|e| Error::Runtime(format!("the engine stopped: {e}")))?;
@@ -252,6 +253,11 @@ impl RemoteSession {
                 String::from_utf8_lossy(&payload).into_owned(),
             ));
         }
+        Ok(payload)
+    }
+
+    fn events(&mut self, kind: u8, payload: &[u8]) -> crate::Result<Vec<Event>> {
+        let payload = self.reply(kind, payload)?;
         wire::decode_events(&payload).ok_or_else(|| Error::Runtime("bad engine reply".into()))
     }
 }
@@ -290,9 +296,70 @@ impl Drop for RemoteSession {
     }
 }
 
+/// A diarization model in an engine process of its own; see `cpp::CppDiarizer`.
+pub struct RemoteDiarizer(RemoteSession);
+
+impl RemoteDiarizer {
+    /// Only `model`, `memory_mib` and `device` of the request are used.
+    pub fn load(engine: &Engine, request: &wire::Load) -> Result<Self, LoadError> {
+        RemoteSession::start(
+            engine,
+            engine.command(),
+            wire::LOAD_DIARIZER,
+            &request.encode(),
+            false,
+        )
+        .map(Self)
+    }
+
+    pub fn device(&self) -> Option<&device::Info> {
+        self.0.device.as_ref()
+    }
+
+    /// The next stretch of the recording, at most a few minutes at a time.
+    pub fn push(&mut self, samples: &[f32]) -> crate::Result<()> {
+        self.0
+            .reply(wire::PUSH, &wire::encode_samples(samples))
+            .map(drop)
+    }
+
+    /// Every turn of the recording, by start time.
+    pub fn finish(&mut self) -> crate::Result<Vec<Turn>> {
+        let payload = self.0.reply(wire::FINISH, &[])?;
+        wire::decode_turns(&payload).ok_or_else(|| Error::Runtime("bad engine reply".into()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_model_and_a_dead_engine_are_errors() {
+        let request = wire::Load {
+            model: "m".into(),
+            language: String::new(),
+            live: false,
+            memory_mib: 0,
+            device: String::new(),
+        };
+        let engine = |program: &str| Engine {
+            program: program.into(),
+            libraries: None,
+        };
+        // `false` leaves at once, as a crashed engine does.
+        assert!(matches!(
+            RemoteDiarizer::load(&engine("/usr/bin/false"), &request),
+            Err(LoadError::Failed(_))
+        ));
+        // A reply that refuses, then silence.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf 'E\\003\\000\\000\\000bad'; cat >/dev/null"]);
+        assert!(matches!(
+            RemoteSession::start(&engine("/bin/sh"), command, wire::LOAD_DIARIZER, &[], false),
+            Err(LoadError::Failed(message)) if message == "bad"
+        ));
+    }
 
     #[test]
     fn a_missing_engine_is_reported_and_not_started() {
@@ -307,6 +374,10 @@ mod tests {
         };
         assert!(matches!(
             RemoteSession::load(&engine, &request),
+            Err(LoadError::NoEngine(_))
+        ));
+        assert!(matches!(
+            RemoteDiarizer::load(&engine, &request),
             Err(LoadError::NoEngine(_))
         ));
     }
