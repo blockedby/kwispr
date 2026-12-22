@@ -11,6 +11,7 @@ mod hotkey;
 mod instance;
 mod keys;
 mod keystate;
+mod models;
 mod options;
 mod overlay;
 mod paste;
@@ -32,7 +33,7 @@ const USAGE: &str = "usage:
   kwispr-live [--config FILE] --settings      run it and show the settings window
   kwispr-live [--config FILE] --background    run it; do nothing if it already runs
   kwispr-live [--config FILE] --print-config  show the effective configuration
-  kwispr-live [--config FILE] [--full-speed] --wav FILE...
+  kwispr-live [--config FILE] [--full-speed] [--model ID] --wav FILE...
                                               recognize files instead of the microphone
   kwispr-live ctl start|stop|toggle|cancel|settings|quit";
 
@@ -66,6 +67,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         };
     }
     let (mut path, mut print, mut full_speed, mut files) = (None, false, false, None);
+    let mut model = None;
     let mut launch = app::Launch::Plain;
     let mut rest = args.drain(..);
     while let Some(arg) = rest.next() {
@@ -81,6 +83,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             "--settings" => launch = app::Launch::Settings,
             "--background" => launch = app::Launch::Background,
             "--full-speed" => full_speed = true,
+            "--model" => model = Some(rest.next().ok_or(USAGE)?),
             "--wav" => files = Some(rest.by_ref().collect::<Vec<_>>()),
             "--help" | "-h" => {
                 println!("{USAGE}");
@@ -116,7 +119,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     }
     logger();
     match files {
-        Some(files) if !files.is_empty() => wav::run(&config, &files, full_speed),
+        Some(files) if !files.is_empty() => {
+            let model = model.unwrap_or_else(|| config.model.clone());
+            wav::run(&config, &model, &files, full_speed)
+        }
         Some(_) => Err(USAGE.into()),
         None => app::run(config, path, launch, file_error),
     }

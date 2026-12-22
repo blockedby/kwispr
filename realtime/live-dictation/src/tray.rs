@@ -8,7 +8,7 @@ use ksni::{
 };
 
 use crate::{
-    app::{Event, Sender},
+    app::{Event, ModelAction, Sender},
     config::Profanity,
     instance,
     options::Change,
@@ -50,6 +50,10 @@ pub struct View {
     pub activity: Activity,
     pub fillers: bool,
     pub profanity: Profanity,
+    /// Installed models: id and name.
+    pub models: Vec<(String, String)>,
+    /// The one in use or on its way.
+    pub model: Option<String>,
 }
 
 pub struct Tray {
@@ -137,6 +141,39 @@ impl ksni::Tray for Tray {
             }
             .into(),
             ksni::MenuItem::Separator,
+            SubMenu {
+                label: "Модель".into(),
+                visible: !self.view.models.is_empty(),
+                submenu: vec![
+                    RadioGroup {
+                        // Out of range marks none.
+                        selected: self
+                            .view
+                            .models
+                            .iter()
+                            .position(|m| Some(&m.0) == self.view.model.as_ref())
+                            .unwrap_or(self.view.models.len()),
+                        select: Box::new(|this: &mut Self, index| {
+                            if let Some((id, _)) = this.view.models.get(index) {
+                                this.send(Event::Model(ModelAction::Choose(id.clone())));
+                            }
+                        }),
+                        options: self
+                            .view
+                            .models
+                            .iter()
+                            .map(|(_, name)| RadioItem {
+                                // An underscore would mark a mnemonic.
+                                label: name.replace('_', "__"),
+                                ..Default::default()
+                            })
+                            .collect(),
+                    }
+                    .into(),
+                ],
+                ..Default::default()
+            }
+            .into(),
             CheckmarkItem {
                 label: "Убирать слова-паразиты".into(),
                 checked: self.view.fillers,

@@ -1,5 +1,6 @@
-//! The recognition thread. The model is loaded once; audio queues without limit,
-//! so a slow push delays captions but never drops sound.
+//! The recognition thread. It holds one model; audio queues without limit, so a slow push
+//! delays captions but never drops sound. Another model is loaded beside the working one and
+//! replaces it between dictations. If the two do not fit into memory, the old one goes first.
 
 use std::{
     sync::{
@@ -10,10 +11,13 @@ use std::{
     time::Instant,
 };
 
-use speech_core::{Device, Event, ModelDescription, StreamingSession, create_session};
+use speech_core::{
+    Event, StreamingSession, create_session,
+    remote::{Engine, LoadError, RemoteSession},
+};
 
 use crate::{
-    config::{Config, DeviceKind},
+    models::{Source, Spec},
     state::Failure,
 };
 
@@ -25,6 +29,8 @@ const PACKET: usize = 2560;
 pub struct Text {
     finals: String,
     partial: String,
+    /// Bytes of `partial` that will stay.
+    stable: usize,
 }
 
 fn join(head: &str, tail: &str) -> String {
@@ -39,18 +45,23 @@ impl Text {
     pub fn apply(&mut self, events: &[Event]) {
         for event in events {
             match event {
-                Event::Partial(t) => self.partial.clone_from(&t.text),
+                Event::Partial(t) => {
+                    self.partial.clone_from(&t.text);
+                    self.stable = t.stable_len;
+                }
                 Event::Final(t) => {
                     self.finals = join(&self.finals, &t.text);
                     self.partial.clear();
+                    self.stable = 0;
                 }
             }
         }
     }
 
     /// Text that will not be revised.
-    pub fn confirmed(&self) -> &str {
-        &self.finals
+    pub fn confirmed(&self) -> String {
+        let stable = self.partial.get(..self.stable).unwrap_or_default();
+        join(&self.finals, stable.trim_end())
     }
 
     pub fn all(&self) -> String {
@@ -59,8 +70,23 @@ impl Text {
 }
 
 pub enum Output {
-    /// The model loaded or failed to.
-    Model(bool),
+    /// A model is being loaded; the previous one, if any, keeps working.
+    Loading(String),
+    /// The model that recognizes from now on.
+    Ready {
+        id: String,
+        live: bool,
+    },
+    /// The old model was removed from memory to make room for `id`.
+    Unloaded {
+        id: String,
+    },
+    /// `id` could not be loaded; `active` still works.
+    LoadFailed {
+        id: String,
+        message: String,
+        active: Option<String>,
+    },
     Text {
         id: u64,
         text: Text,
@@ -75,10 +101,65 @@ pub enum Output {
     },
 }
 
+type Session = Box<dyn StreamingSession>;
+type Loaded = Result<Session, LoadError>;
+
 enum Command {
+    Use(Spec),
+    Loaded(Spec, Loaded),
     Start(u64),
     Audio(u64, Vec<f32>),
     Finish(u64),
+    Cancel(u64),
+}
+
+/// Loads a model, warmed up.
+pub type Loader = Arc<dyn Fn(&Spec) -> Loaded + Send + Sync>;
+
+pub fn loader(engine: Engine, ort_library: std::path::PathBuf) -> Loader {
+    Arc::new(move |spec| {
+        let started = Instant::now();
+        let loaded: Loaded = match &spec.source {
+            Source::Gguf(request) => RemoteSession::load(&engine, request).map(|session| {
+                log::info!("{} runs on {}", spec.id, session.device);
+                Box::new(session) as Session
+            }),
+            // Without the library `ort` panics instead of returning an error.
+            Source::Gigaam(_) if !ort_library.is_file() => Err(LoadError::Failed(format!(
+                "no ONNX Runtime at {}",
+                ort_library.display()
+            ))),
+            Source::Gigaam(description) => std::panic::catch_unwind(|| {
+                let mut session = create_session(description)?;
+                // The first inference is slow; spend it here.
+                session.push(&vec![0.0; PACKET * 4])?;
+                session.finish()?;
+                Ok(session)
+            })
+            .unwrap_or_else(|_| Err(speech_core::Error::Model("ONNX Runtime failed".into())))
+            .map_err(|e: speech_core::Error| LoadError::Failed(e.to_string())),
+        };
+        match &loaded {
+            Ok(_) => log::info!(
+                "model loaded in {} ms ({})",
+                started.elapsed().as_millis(),
+                spec.id
+            ),
+            Err(error) => log::error!("cannot load {}: {error}", spec.id),
+        }
+        loaded
+    })
+}
+
+/// For the user.
+fn message(error: &LoadError) -> String {
+    match error {
+        LoadError::NoEngine(_) => {
+            "Движок распознавания не установлен или ему не хватает библиотек".into()
+        }
+        LoadError::NoMemory(_) => "Не хватает памяти для этой модели".into(),
+        LoadError::Failed(_) => "Модель не загрузилась".into(),
+    }
 }
 
 #[derive(Clone)]
@@ -88,60 +169,40 @@ pub struct Recognizer {
 }
 
 impl Recognizer {
-    pub fn spawn(config: &Config, output: impl FnMut(Output) + Send + 'static) -> Self {
-        let description = ModelDescription {
-            family: config.model_family.clone(),
-            directory: config.model_directory.clone(),
-            threads: config.threads,
-            device: match config.device {
-                DeviceKind::Cpu => Device::Cpu,
-                DeviceKind::Cuda => Device::Cuda {
-                    device_id: 0,
-                    all_networks: true,
-                },
-            },
-            profile_prefix: None,
-        };
-        let library = config.ort_library.clone();
+    pub fn spawn(load: Loader, output: impl FnMut(Output) + Send + 'static) -> Self {
         let (commands, receiver) = mpsc::channel();
         let cancelled = Arc::new(AtomicU64::new(0));
         let flag = cancelled.clone();
+        let back = commands.clone();
         std::thread::Builder::new()
             .name("recognizer".into())
             .spawn(move || {
-                let load = move || -> Option<Box<dyn StreamingSession>> {
-                    let started = Instant::now();
-                    // Without the library `ort` panics instead of returning an error.
-                    if !library.is_file() {
-                        log::error!("no ONNX Runtime at {}", library.display());
-                        return None;
-                    }
-                    let loaded = std::panic::catch_unwind(|| {
-                        let mut session = create_session(&description)?;
-                        // The first inference is slow; spend it here.
-                        session.push(&vec![0.0; PACKET * 4])?;
-                        session.finish()?;
-                        Ok::<_, speech_core::Error>(session)
-                    });
-                    match loaded {
-                        Ok(Ok(session)) => {
-                            log::info!("model loaded in {} ms", started.elapsed().as_millis());
-                            Some(session)
-                        }
-                        Ok(Err(error)) => {
-                            log::error!("{error}");
-                            None
-                        }
-                        Err(_) => None,
-                    }
+                let mut worker = Worker {
+                    load,
+                    back,
+                    output,
+                    active: None,
+                    wanted: None,
+                    loading: false,
+                    ready: None,
+                    current: 0,
+                    pending: Vec::new(),
+                    text: Text::default(),
                 };
-                run(load, receiver, &flag, output);
+                for command in receiver {
+                    worker.handle(command, &flag);
+                }
             })
             .expect("the recognizer thread starts");
         Self {
             commands,
             cancelled,
         }
+    }
+
+    /// Switches to the model, keeping the present one until the new one is ready.
+    pub fn switch(&self, spec: Spec) {
+        let _ = self.commands.send(Command::Use(spec));
     }
 
     pub fn start(&self, id: u64) {
@@ -159,104 +220,245 @@ impl Recognizer {
     /// Skips whatever is still queued for `id` and earlier dictations.
     pub fn cancel(&self, id: u64) {
         self.cancelled.fetch_max(id, Ordering::SeqCst);
+        let _ = self.commands.send(Command::Cancel(id));
     }
 }
 
-fn run(
-    load: impl Fn() -> Option<Box<dyn StreamingSession>>,
-    commands: mpsc::Receiver<Command>,
-    cancelled: &AtomicU64,
-    mut output: impl FnMut(Output),
-) {
-    let mut session = load();
-    output(Output::Model(session.is_some()));
-    let mut current = 0;
-    let mut pending = Vec::new();
-    let mut text = Text::default();
-    for command in commands {
-        let id = match command {
-            Command::Start(id) | Command::Audio(id, _) | Command::Finish(id) => id,
-        };
-        if id <= cancelled.load(Ordering::SeqCst) {
-            continue;
-        }
-        if let Command::Start(_) = command {
-            if session.is_none() {
-                // The files may have been installed since.
-                session = load();
-                output(Output::Model(session.is_some()));
-            }
-            let Some(session) = &mut session else {
-                output(Output::Failed {
-                    id,
-                    failure: Failure::Model,
-                });
-                continue;
-            };
-            session.reset();
-            current = id;
-            pending.clear();
-            text = Text::default();
-            continue;
-        }
-        let Some(session) = session.as_mut().filter(|_| id == current) else {
-            continue;
-        };
-        let before = text.clone();
-        let result = match command {
-            Command::Audio(_, samples) => {
-                pending.extend(samples);
-                let mut used = 0;
-                let mut result = Ok(());
-                while result.is_ok() && pending.len() - used >= PACKET {
-                    result = session
-                        .push(&pending[used..used + PACKET])
-                        .map(|events| text.apply(&events));
-                    used += PACKET;
-                }
-                pending.drain(..used);
-                result
-            }
-            Command::Finish(_) => {
-                let started = Instant::now();
-                let result = (if pending.is_empty() {
-                    Ok(Vec::new())
+struct Worker<O> {
+    load: Loader,
+    back: mpsc::Sender<Command>,
+    output: O,
+    /// The model in memory, or the one to retry if it is `None`.
+    active: Option<(Spec, Option<Session>)>,
+    /// The model asked for and not yet in use.
+    wanted: Option<Spec>,
+    loading: bool,
+    /// Loaded while a dictation was running.
+    ready: Option<(Spec, Loaded)>,
+    /// The running dictation, or 0.
+    current: u64,
+    pending: Vec<f32>,
+    text: Text,
+}
+
+impl<O: FnMut(Output)> Worker<O> {
+    fn session(&mut self) -> Option<&mut Session> {
+        self.active.as_mut()?.1.as_mut()
+    }
+
+    fn handle(&mut self, command: Command, cancelled: &AtomicU64) {
+        let cancelled = cancelled.load(Ordering::SeqCst);
+        match command {
+            Command::Use(spec) => self.switch(spec),
+            Command::Loaded(spec, loaded) => {
+                self.loading = false;
+                if self.wanted.as_ref() != Some(&spec) {
+                    // Another one was asked for meanwhile.
+                    drop(loaded);
+                    if let Some(wanted) = self.wanted.clone() {
+                        self.switch(wanted);
+                    }
+                } else if self.current != 0 {
+                    self.ready = Some((spec, loaded));
                 } else {
-                    session.push(&pending)
-                })
-                .and_then(|events| {
-                    text.apply(&events);
-                    text.apply(&session.finish()?);
-                    Ok(())
-                });
-                pending.clear();
-                if result.is_ok() {
-                    log::info!("finish took {} ms", started.elapsed().as_millis());
-                    current = 0;
-                    output(Output::Done {
-                        id,
-                        text: std::mem::take(&mut text),
-                    });
-                    continue;
+                    self.replace(spec, loaded);
                 }
-                result
             }
-            Command::Start(_) => unreachable!("handled above"),
-        };
-        match result {
-            Ok(()) if text != before => output(Output::Text {
+            Command::Cancel(id) => {
+                if self.current != 0 && self.current <= id {
+                    self.ended();
+                }
+            }
+            Command::Start(id) if id > cancelled => self.begin(id),
+            Command::Audio(id, samples) if id > cancelled && id == self.current => {
+                self.audio(samples)
+            }
+            Command::Finish(id) if id > cancelled && id == self.current => self.finish(),
+            Command::Start(_) | Command::Audio(..) | Command::Finish(_) => {}
+        }
+    }
+
+    fn switch(&mut self, spec: Spec) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(s, session)| *s == spec && session.is_some())
+        {
+            self.wanted = None;
+            self.ready = None;
+            let live = self.session().is_some_and(|s| s.live());
+            (self.output)(Output::Ready { id: spec.id, live });
+            return;
+        }
+        self.wanted = Some(spec.clone());
+        self.ready = None;
+        if self.loading {
+            (self.output)(Output::Loading(spec.id));
+            return;
+        }
+        (self.output)(Output::Loading(spec.id.clone()));
+        if self.session().is_none() && self.current == 0 {
+            // Nothing works meanwhile anyway, and audio queues behind the load.
+            let loaded = (self.load)(&spec);
+            self.replace(spec, loaded);
+            return;
+        }
+        self.loading = true;
+        let (load, back) = (self.load.clone(), self.back.clone());
+        std::thread::spawn(move || {
+            let loaded = load(&spec);
+            let _ = back.send(Command::Loaded(spec, loaded));
+        });
+    }
+
+    fn replace(&mut self, spec: Spec, mut loaded: Loaded) {
+        self.wanted = None;
+        let old = self
+            .active
+            .as_ref()
+            .filter(|(_, session)| session.is_some())
+            .map(|(spec, _)| spec.clone());
+        if matches!(loaded, Err(LoadError::NoMemory(_)))
+            && let Some(old) = &old
+            && old.id != spec.id
+        {
+            self.active = None;
+            (self.output)(Output::Unloaded {
+                id: spec.id.clone(),
+            });
+            loaded = (self.load)(&spec);
+        }
+        match loaded {
+            Ok(session) => {
+                let live = session.live();
+                let id = spec.id.clone();
+                self.active = Some((spec, Some(session)));
+                (self.output)(Output::Ready { id, live });
+            }
+            Err(error) => {
+                let id = spec.id.clone();
+                let active = match old {
+                    // Still in memory, or taken back.
+                    Some(old) => {
+                        if self.session().is_none() {
+                            let session = (self.load)(&old).ok();
+                            self.active = Some((old.clone(), session));
+                        }
+                        self.session().is_some().then_some(old.id)
+                    }
+                    None => {
+                        // The files may be put right by the next dictation.
+                        self.active = Some((spec, None));
+                        None
+                    }
+                };
+                (self.output)(Output::LoadFailed {
+                    id,
+                    message: message(&error),
+                    active,
+                });
+            }
+        }
+    }
+
+    fn begin(&mut self, id: u64) {
+        if self.session().is_none()
+            && let Some(spec) = self.active.as_ref().map(|(spec, _)| spec.clone())
+        {
+            let loaded = (self.load)(&spec);
+            self.replace(spec, loaded);
+        }
+        let Some(session) = self.session() else {
+            (self.output)(Output::Failed {
                 id,
-                text: text.clone(),
+                failure: Failure::Model,
+            });
+            return;
+        };
+        session.reset();
+        self.current = id;
+        self.pending.clear();
+        self.text = Text::default();
+    }
+
+    fn audio(&mut self, samples: Vec<f32>) {
+        let before = self.text.clone();
+        self.pending.extend(samples);
+        let Some((_, Some(session))) = &mut self.active else {
+            return;
+        };
+        let mut used = 0;
+        let mut result = Ok(());
+        while result.is_ok() && self.pending.len() - used >= PACKET {
+            result = session
+                .push(&self.pending[used..used + PACKET])
+                .map(|events| self.text.apply(&events));
+            used += PACKET;
+        }
+        self.pending.drain(..used);
+        match result {
+            Ok(()) if self.text != before => (self.output)(Output::Text {
+                id: self.current,
+                text: self.text.clone(),
             }),
             Ok(()) => {}
-            Err(error) => {
-                log::error!("{error}");
-                current = 0;
-                output(Output::Failed {
-                    id,
-                    failure: Failure::Recognition,
-                });
+            Err(error) => self.broke(error),
+        }
+    }
+
+    fn finish(&mut self) {
+        let started = Instant::now();
+        let pending = std::mem::take(&mut self.pending);
+        let Some((_, Some(session))) = &mut self.active else {
+            return;
+        };
+        let text = &mut self.text;
+        let result = (if pending.is_empty() {
+            Ok(Vec::new())
+        } else {
+            session.push(&pending)
+        })
+        .and_then(|events| {
+            text.apply(&events);
+            text.apply(&session.finish()?);
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                log::info!("finish took {} ms", started.elapsed().as_millis());
+                let output = Output::Done {
+                    id: self.current,
+                    text: std::mem::take(&mut self.text),
+                };
+                (self.output)(output);
+                self.ended();
             }
+            Err(error) => self.broke(error),
+        }
+    }
+
+    fn broke(&mut self, error: speech_core::Error) {
+        log::error!("{error}");
+        let id = self.current;
+        // An engine that failed is started afresh next time.
+        if let Some((spec, session)) = &mut self.active
+            && matches!(spec.source, Source::Gguf(_))
+        {
+            *session = None;
+        }
+        (self.output)(Output::Failed {
+            id,
+            failure: Failure::Recognition,
+        });
+        self.ended();
+    }
+
+    /// The dictation is over: a model that waited for that takes its place.
+    fn ended(&mut self) {
+        self.current = 0;
+        self.pending.clear();
+        if let Some((spec, loaded)) = self.ready.take() {
+            self.replace(spec, loaded);
         }
     }
 }
@@ -285,7 +487,14 @@ mod tests {
         let mut text = Text::default();
         text.apply(&[Event::Partial(transcript("один"))]);
         text.apply(&[Event::Partial(transcript("один два"))]);
-        assert_eq!((text.confirmed(), text.all().as_str()), ("", "один два"));
+        assert_eq!(
+            (text.confirmed().as_str(), text.all().as_str()),
+            ("", "один два")
+        );
+        let mut growing = transcript("один два");
+        growing.stable_len = "один ".len();
+        text.apply(&[Event::Partial(growing)]);
+        assert_eq!(text.confirmed(), "один");
         text.apply(&[
             Event::Final(transcript("Один, два.")),
             Event::Partial(transcript("Три")),
@@ -294,5 +503,228 @@ mod tests {
         assert_eq!(text.all(), "Один, два. Три");
         text.apply(&[Event::Final(transcript("Три."))]);
         assert_eq!(text.all(), "Один, два. Три.");
+    }
+
+    /// Fake models: the loader follows a script, a session says which model it is.
+    mod switching {
+        use super::*;
+        use crate::models::{Source, Spec};
+        use speech_core::wire;
+        use std::{
+            collections::{HashMap, VecDeque},
+            sync::Mutex,
+            time::Duration,
+        };
+
+        struct Fake(String);
+
+        impl StreamingSession for Fake {
+            fn push(&mut self, _: &[f32]) -> speech_core::Result<Vec<Event>> {
+                Ok(Vec::new())
+            }
+            fn finish(&mut self) -> speech_core::Result<Vec<Event>> {
+                if self.0 == "crashes" {
+                    return Err(speech_core::Error::Runtime("gone".into()));
+                }
+                Ok(vec![Event::Final(transcript(&self.0))])
+            }
+            fn reset(&mut self) {}
+        }
+
+        fn spec(id: &str) -> Spec {
+            Spec {
+                id: id.into(),
+                source: Source::Gguf(wire::Load {
+                    model: id.into(),
+                    language: String::new(),
+                    live: true,
+                    memory_mib: 0,
+                }),
+            }
+        }
+
+        type Failures = Arc<Mutex<HashMap<String, VecDeque<LoadError>>>>;
+
+        struct Rig {
+            recognizer: Recognizer,
+            out: mpsc::Receiver<String>,
+            loads: Arc<Mutex<Vec<String>>>,
+            failures: Failures,
+            gate: Arc<Mutex<()>>,
+        }
+
+        fn rig() -> Rig {
+            let loads: Arc<Mutex<Vec<String>>> = Arc::default();
+            let failures: Failures = Arc::default();
+            let gate: Arc<Mutex<()>> = Arc::default();
+            let (seen, plan, held) = (loads.clone(), failures.clone(), gate.clone());
+            let load: Loader = Arc::new(move |spec: &Spec| {
+                seen.lock().unwrap().push(spec.id.clone());
+                drop(held.lock().unwrap());
+                let next = plan
+                    .lock()
+                    .unwrap()
+                    .get_mut(&spec.id)
+                    .and_then(VecDeque::pop_front);
+                match next {
+                    Some(error) => Err(error),
+                    None => Ok(Box::new(Fake(spec.id.clone())) as Session),
+                }
+            });
+            let (sender, out) = mpsc::channel();
+            let recognizer = Recognizer::spawn(load, move |output| {
+                let said = match output {
+                    Output::Loading(id) => format!("loading {id}"),
+                    Output::Ready { id, .. } => format!("ready {id}"),
+                    Output::Unloaded { id } => format!("unloaded for {id}"),
+                    Output::LoadFailed { id, active, .. } => {
+                        format!("failed {id}, active {}", active.unwrap_or_default())
+                    }
+                    Output::Text { .. } => return,
+                    Output::Done { text, .. } => format!("done {}", text.all()),
+                    Output::Failed { failure, .. } => format!("error {failure:?}"),
+                };
+                let _ = sender.send(said);
+            });
+            Rig {
+                recognizer,
+                out,
+                loads,
+                failures,
+                gate,
+            }
+        }
+
+        impl Rig {
+            fn fail(&self, id: &str, error: LoadError) {
+                let mut failures = self.failures.lock().unwrap();
+                failures.entry(id.into()).or_default().push_back(error);
+            }
+
+            fn expect(&self, lines: &[&str]) {
+                for line in lines {
+                    let said = self.out.recv_timeout(Duration::from_secs(5)).unwrap();
+                    assert_eq!(&said, line);
+                }
+            }
+
+            fn dictate(&self, id: u64) {
+                self.recognizer.start(id);
+                self.recognizer.audio(id, vec![0.0; 100]);
+                self.recognizer.finish(id);
+            }
+        }
+
+        #[test]
+        fn the_old_model_works_while_the_new_one_loads() {
+            let rig = rig();
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a", "ready a"]);
+            let held = rig.gate.lock().unwrap();
+            rig.recognizer.switch(spec("b"));
+            rig.expect(&["loading b"]);
+            rig.dictate(1);
+            rig.expect(&["done a"]);
+            drop(held);
+            rig.expect(&["ready b"]);
+            rig.dictate(2);
+            rig.expect(&["done b"]);
+        }
+
+        #[test]
+        fn a_model_is_never_replaced_during_a_dictation() {
+            let rig = rig();
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a", "ready a"]);
+            rig.recognizer.start(1);
+            rig.recognizer.switch(spec("b"));
+            rig.expect(&["loading b"]);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(rig.out.try_recv().is_err());
+            rig.recognizer.finish(1);
+            rig.expect(&["done a", "ready b"]);
+            // A cancelled dictation lets the waiting model in too.
+            rig.recognizer.start(2);
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a"]);
+            std::thread::sleep(Duration::from_millis(100));
+            rig.recognizer.cancel(2);
+            rig.expect(&["ready a"]);
+        }
+
+        #[test]
+        fn the_last_choice_wins() {
+            let rig = rig();
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a", "ready a"]);
+            let held = rig.gate.lock().unwrap();
+            rig.recognizer.switch(spec("b"));
+            rig.recognizer.switch(spec("c"));
+            rig.expect(&["loading b", "loading c"]);
+            drop(held);
+            rig.expect(&["loading c", "ready c"]);
+            assert_eq!(*rig.loads.lock().unwrap(), ["a", "b", "c"]);
+            // Back to the one in use: nothing is loaded.
+            rig.recognizer.switch(spec("c"));
+            rig.expect(&["ready c"]);
+            assert_eq!(rig.loads.lock().unwrap().len(), 3);
+        }
+
+        #[test]
+        fn a_failure_keeps_the_old_model() {
+            let rig = rig();
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a", "ready a"]);
+            rig.fail("b", LoadError::Failed("bad".into()));
+            rig.recognizer.switch(spec("b"));
+            rig.expect(&["loading b", "failed b, active a"]);
+            rig.dictate(1);
+            rig.expect(&["done a"]);
+        }
+
+        #[test]
+        fn without_room_for_both_the_old_one_goes_first_and_comes_back_on_failure() {
+            let rig = rig();
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a", "ready a"]);
+            rig.fail("big", LoadError::NoMemory("full".into()));
+            rig.recognizer.switch(spec("big"));
+            rig.expect(&["loading big", "unloaded for big", "ready big"]);
+            rig.fail("huge", LoadError::NoMemory("full".into()));
+            rig.fail("huge", LoadError::NoMemory("still".into()));
+            rig.recognizer.switch(spec("huge"));
+            rig.expect(&[
+                "loading huge",
+                "unloaded for huge",
+                "failed huge, active big",
+            ]);
+            rig.dictate(1);
+            rig.expect(&["done big"]);
+        }
+
+        #[test]
+        fn a_missing_model_is_tried_again_at_the_next_dictation() {
+            let rig = rig();
+            rig.fail("a", LoadError::Failed("no files".into()));
+            rig.fail("a", LoadError::Failed("no files".into()));
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a", "failed a, active "]);
+            rig.dictate(1);
+            rig.expect(&["failed a, active ", "error Model"]);
+            rig.dictate(2);
+            rig.expect(&["ready a", "done a"]);
+        }
+
+        #[test]
+        fn a_crashed_engine_is_started_again() {
+            let rig = rig();
+            rig.recognizer.switch(spec("crashes"));
+            rig.expect(&["loading crashes", "ready crashes"]);
+            rig.dictate(1);
+            rig.expect(&["error Recognition"]);
+            rig.dictate(2);
+            rig.expect(&["ready crashes", "error Recognition"]);
+            assert_eq!(rig.loads.lock().unwrap().len(), 2);
+        }
     }
 }

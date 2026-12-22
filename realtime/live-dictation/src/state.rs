@@ -93,6 +93,8 @@ pub struct Machine {
     phase: Phase,
     id: u64,
     heard: bool,
+    /// The model gives text while recording.
+    live: bool,
 }
 
 impl Machine {
@@ -102,7 +104,12 @@ impl Machine {
             phase: Phase::Idle,
             id: 0,
             heard: false,
+            live: true,
         }
+    }
+
+    pub fn set_live(&mut self, live: bool) {
+        self.live = live;
     }
 
     pub fn is_idle(&self) -> bool {
@@ -199,7 +206,8 @@ impl Machine {
                 vec![Effect::Finalize(id)]
             }
             Input::AudioLost { id, heard_audio } if id == self.id && capturing => {
-                if heard_audio && self.heard {
+                // A model without partials has heard nothing yet by design.
+                if heard_audio && (self.heard || !self.live) {
                     // Keep what was said before the source disappeared.
                     self.phase = Phase::Finalizing;
                     vec![Effect::Finalize(id)]
@@ -208,7 +216,7 @@ impl Machine {
                 }
             }
             Input::Failed { id, failure } if id == self.id && working => self.fail(match failure {
-                Failure::Model => "Модель не найдена",
+                Failure::Model => "Модель не готова",
                 Failure::Recognition => "Ошибка распознавания",
             }),
             Input::Transcribed { id, text } if id == self.id && self.phase == Phase::Finalizing => {
@@ -381,6 +389,20 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_microphone_keeps_speech_for_a_model_without_partials() {
+        let mut m = Machine::new(Mode::Hold);
+        m.set_live(false);
+        down(&mut m, 0);
+        assert_eq!(
+            m.handle(Input::AudioLost {
+                id: 1,
+                heard_audio: true
+            }),
+            [Effect::Finalize(1)]
+        );
+    }
+
+    #[test]
     fn errors() {
         let mut m = Machine::new(Mode::Hold);
         down(&mut m, 0);
@@ -405,10 +427,7 @@ mod tests {
                 id: 2,
                 failure: Failure::Model
             }),
-            [
-                Effect::Discard(2),
-                Effect::Error("Модель не найдена".into())
-            ]
+            [Effect::Discard(2), Effect::Error("Модель не готова".into())]
         );
         down(&mut m, 2000);
         up(&mut m, 3000);

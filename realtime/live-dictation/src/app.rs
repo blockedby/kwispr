@@ -3,7 +3,6 @@
 use std::{
     cell::Cell,
     path::PathBuf,
-    process::Command,
     rc::Rc,
     sync::{
         Arc,
@@ -24,12 +23,13 @@ use crate::{
     control,
     devices::{self, Device},
     hotkey,
+    models::{self, Library, Report, catalog::Catalog, download},
     options::{Change, Options},
     overlay::{self, Status, View},
     paste::Paster,
-    recognizer::{Output, Recognizer, Text},
+    recognizer::{Output, Recognizer, Text, loader},
     settings::{self, Settings},
-    state::{Activity, Effect, Failure, Input, Machine},
+    state::{Activity, Effect, Input, Machine},
     theme, tray,
 };
 
@@ -55,7 +55,10 @@ pub enum Event {
     MeterLost(u64),
     RefreshDevices,
     Devices(Result<Vec<Device>, String>),
-    OpenFile,
+    Library(Report),
+    Model(ModelAction),
+    /// Throw away a config file that cannot be read.
+    ResetSettings,
     ShowSettings,
     /// Time to see whether the existing window really came forward.
     RaiseCheck,
@@ -70,6 +73,23 @@ pub enum Event {
 }
 
 pub type Sender = UnboundedSender<Event>;
+
+/// What the models page and the tray ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelAction {
+    Choose(String),
+    Download(String),
+    Pause(String),
+    Cancel(String),
+    Delete(String),
+}
+
+/// A message about models; `bad` colours it as an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub bad: bool,
+}
 
 /// How long an error stays on screen.
 const ERROR_SHOWN: Duration = Duration::from_secs(4);
@@ -113,6 +133,18 @@ struct Dictation {
     requested_hotkey: Option<String>,
     capturing: bool,
     model_ok: Option<bool>,
+    library: Library,
+    /// The model that recognizes now.
+    model: Option<String>,
+    /// A model being loaded.
+    loading: Option<String>,
+    /// The model the user picked, to be remembered once it works.
+    picked: Option<String>,
+    /// It gives text while recording.
+    live: bool,
+    notice: Option<Notice>,
+    /// Grows to make the window show the models page.
+    show_models: u64,
     /// An error is on the overlay.
     failing: bool,
     tray_view: tray::View,
@@ -145,7 +177,8 @@ impl Dictation {
             .detach();
     }
 
-    fn show(&mut self, view: View, cx: &mut AsyncApp) {
+    fn show(&mut self, mut view: View, cx: &mut AsyncApp) {
+        view.compact = !self.live;
         self.shown += 1;
         self.view = view.clone();
         cx.update(|cx| self.overlay.show(view, cx));
@@ -166,7 +199,7 @@ impl Dictation {
     fn cleaned(&self, status: Status) -> View {
         let cleanup = self.options.active.cleanup();
         View::text(
-            &clean(self.text.confirmed(), &cleanup),
+            &clean(&self.text.confirmed(), &cleanup),
             clean(&self.text.all(), &cleanup),
             status,
         )
@@ -215,10 +248,10 @@ impl Dictation {
             (Activity::Recording, _) => "Идёт запись".into(),
             (Activity::Finishing, _) => "Распознаю".into(),
             (_, Some(error)) if !self.hotkey_registered => error.clone(),
-            _ if self.file_error.is_some() => "Ошибка в файле настроек".into(),
+            _ if self.file_error.is_some() => "Настройки повреждены".into(),
             _ => match self.model_ok {
                 None => "Загрузка модели".into(),
-                Some(false) => "Модель не найдена".into(),
+                Some(false) => "Модель не готова".into(),
                 Some(true) => format!(
                     "Готово: {} ({})",
                     wanted.hotkey,
@@ -242,6 +275,15 @@ impl Dictation {
             activity,
             fillers: wanted.fillers,
             profanity: wanted.profanity,
+            models: self
+                .library
+                .catalog
+                .models
+                .iter()
+                .filter(|m| self.library.installed(&m.id))
+                .map(|m| (m.id.clone(), m.name.clone()))
+                .collect(),
+            model: self.loading.clone().or_else(|| self.model.clone()),
         }
     }
 
@@ -267,6 +309,11 @@ impl Dictation {
             meter_error: self.meter_error.clone(),
             key_down: self.key_down,
             tried: self.tried.clone(),
+            models: self.library.rows(),
+            model: self.model.clone(),
+            loading: self.loading.clone(),
+            notice: self.notice.clone(),
+            show_models: self.show_models,
         }
     }
 
@@ -291,7 +338,13 @@ impl Dictation {
                     loaded.hotkey = self.options.wanted.hotkey.clone();
                 }
                 if text != self.seen {
+                    let model =
+                        (loaded.model != self.options.wanted.model).then(|| loaded.model.clone());
+                    loaded.model = self.options.wanted.model.clone();
                     self.options.wanted = loaded;
+                    if let Some(model) = model {
+                        self.choose(&model);
+                    }
                 }
             }
             Err(error) => self.file_error = Some(broken_file(&error)),
@@ -445,6 +498,7 @@ impl Dictation {
             return;
         }
         self.reload();
+        self.library.refresh();
         self.autostart = autostart::enabled();
         self.refresh_devices(cx);
         if let Some(window) = self.window.get() {
@@ -486,16 +540,148 @@ impl Dictation {
         }
     }
 
-    fn open_file(&mut self) {
-        let opened = config::create_if_missing(&self.path)
-            .and_then(|()| Command::new("xdg-open").arg(&self.path).spawn());
-        match opened {
-            // Waiting for it keeps no zombie behind.
-            Ok(mut child) => {
-                std::thread::spawn(move || child.wait());
+    fn name_of(&self, id: &str) -> String {
+        self.library
+            .catalog
+            .get(id)
+            .map_or_else(|| id.to_owned(), |m| m.name.clone())
+    }
+
+    /// Loads an installed model; the present one works on until it is ready.
+    fn load(&mut self, id: &str) {
+        let Some(model) = self.library.catalog.get(id) else {
+            return;
+        };
+        let spec = models::spec(&self.options.active, &self.library.store, model);
+        self.recognizer.switch(spec);
+    }
+
+    fn choose(&mut self, id: &str) {
+        if !(self.library.installed(id) || self.library.checking(id)) {
+            return;
+        }
+        self.notice = None;
+        self.picked = Some(id.to_owned());
+        self.loading = Some(id.to_owned());
+        self.load(id);
+    }
+
+    fn model_action(&mut self, action: ModelAction) {
+        match action {
+            ModelAction::Choose(id) => self.choose(&id),
+            ModelAction::Download(id) => {
+                self.notice = None;
+                self.library.download(&id);
             }
-            Err(error) => {
-                self.save_error = Some(format!("Не удалось открыть файл настроек ({error})"));
+            ModelAction::Pause(id) => self.library.pause(&id),
+            ModelAction::Cancel(id) => self.library.cancel(&id),
+            ModelAction::Delete(id) => {
+                let used = [&self.model, &self.loading]
+                    .into_iter()
+                    .any(|m| m.as_deref() == Some(&id));
+                if used {
+                    self.notice = Some(Notice {
+                        text: "Эта модель включена. Сначала выберите другую.".into(),
+                        bad: true,
+                    });
+                } else if let Err(error) = self.library.delete(&id) {
+                    log::error!("{error}");
+                    self.notice = Some(Notice {
+                        text: error,
+                        bad: true,
+                    });
+                } else {
+                    log::info!("model {id} deleted");
+                }
+            }
+        }
+    }
+
+    fn report(&mut self, report: Report) {
+        let finished = match &report {
+            Report::Progress(id, download::Progress::Done) => Some(id.clone()),
+            _ => None,
+        };
+        if let Report::Progress(id, download::Progress::Failed(message)) = &report {
+            log::warn!("download of {id}: {message}");
+        }
+        self.library.apply(report);
+        // With nothing to recognize with, the first model that arrives is taken.
+        if let Some(id) = finished {
+            log::info!("model {id} downloaded");
+            if self.model.is_none() && self.loading.is_none() {
+                self.choose(&id);
+            }
+        }
+    }
+
+    fn recognizer_output(&mut self, output: Output, cx: &mut AsyncApp) {
+        match output {
+            Output::Loading(id) => {
+                self.loading = Some(id);
+                if self.model.is_none() {
+                    self.model_ok = None;
+                }
+            }
+            Output::Ready { id, live } => {
+                log::info!("active model {id}");
+                self.loading = None;
+                self.model_ok = Some(true);
+                self.live = live;
+                self.machine.set_live(live);
+                if self.picked.take().as_deref() == Some(&id) {
+                    self.change(Change::Model(id.clone()));
+                }
+                self.model = Some(id);
+            }
+            Output::Unloaded { id } => {
+                self.model = None;
+                self.model_ok = None;
+                self.notice = Some(Notice {
+                    text: format!(
+                        "Обе модели не помещаются в память: прежняя выгружена, загружается {}.",
+                        self.name_of(&id)
+                    ),
+                    bad: false,
+                });
+            }
+            Output::LoadFailed {
+                id,
+                message,
+                active,
+            } => {
+                self.loading = None;
+                self.picked = None;
+                self.model_ok = Some(active.is_some());
+                let rest = match &active {
+                    Some(old) => format!("Работает {}.", self.name_of(old)),
+                    None => "Выберите другую модель.".into(),
+                };
+                let text = format!("{}: {message}. {rest}", self.name_of(&id));
+                log::warn!("{text}");
+                self.model = active;
+                self.notice = Some(Notice { text, bad: true });
+                if self.window.get().is_none() {
+                    self.error(format!("{}: {message}", self.name_of(&id)), cx);
+                }
+            }
+            Output::Text { id, text } => {
+                // Only the live dictation may touch the overlay.
+                if self.capture.as_ref().is_some_and(|(c, ..)| *c == id) {
+                    self.text = text;
+                    if !self.text.all().is_empty() {
+                        let view = self.cleaned(self.view.status.clone());
+                        self.show(view, cx);
+                        self.input(Input::Heard(id), cx);
+                    }
+                }
+            }
+            Output::Done { id, text } => {
+                let text = clean(&text.all(), &self.options.active.cleanup());
+                self.input(Input::Transcribed { id, text }, cx);
+            }
+            Output::Failed { id, failure } => {
+                self.input(Input::Failed { id, failure }, cx);
             }
         }
     }
@@ -550,8 +736,11 @@ impl Dictation {
                     .unbounded_send(Event::Input(Input::Pasted { id, error: None }));
             }
             Effect::Paste { id, text } => {
-                let view = View::text(&text, text.clone(), Status::Finishing);
-                self.show(view, cx);
+                // A panel without text stays as it is until the paste is done.
+                if self.live {
+                    let view = View::text(&text, text.clone(), Status::Finishing);
+                    self.show(view, cx);
+                }
                 let _ = self.paster.send((id, text, self.options.active.paste));
             }
             Effect::Hide => self.hide(cx),
@@ -635,28 +824,10 @@ impl Dictation {
     fn event(&mut self, event: Event, cx: &mut AsyncApp) {
         match event {
             Event::Input(input) => self.input(input, cx),
-            Event::Recognizer(Output::Model(ok)) => self.model_ok = Some(ok),
-            Event::Recognizer(Output::Text { id, text }) => {
-                // Only the live dictation may touch the overlay.
-                if self.capture.as_ref().is_some_and(|(c, ..)| *c == id) {
-                    self.text = text;
-                    if !self.text.all().is_empty() {
-                        let view = self.cleaned(self.view.status.clone());
-                        self.show(view, cx);
-                        self.input(Input::Heard(id), cx);
-                    }
-                }
-            }
-            Event::Recognizer(Output::Done { id, text }) => {
-                let text = clean(&text.all(), &self.options.active.cleanup());
-                self.input(Input::Transcribed { id, text }, cx);
-            }
-            Event::Recognizer(Output::Failed { id, failure }) => {
-                if failure == Failure::Model {
-                    self.model_ok = Some(false);
-                }
-                self.input(Input::Failed { id, failure }, cx);
-            }
+            Event::Recognizer(output) => self.recognizer_output(output, cx),
+            Event::Library(report) => self.report(report),
+            Event::Model(action) => self.model_action(action),
+            Event::ResetSettings => self.reset_settings(),
             Event::Hotkey {
                 spec,
                 result,
@@ -700,12 +871,12 @@ impl Dictation {
             }
             Event::RefreshDevices => self.refresh_devices(cx),
             Event::Devices(devices) => self.devices = Some(devices),
-            Event::OpenFile => self.open_file(),
             Event::ShowSettings => self.show_settings(cx),
             Event::RaiseCheck => self.check_raise(cx),
             Event::SettingsOpened => {}
             Event::SettingsActivated => {
                 self.reload();
+                self.library.refresh();
                 self.autostart = autostart::enabled();
                 self.refresh_devices(cx);
             }
@@ -728,6 +899,23 @@ impl Dictation {
         self.sync(cx);
     }
 
+    fn reset_settings(&mut self) {
+        match config::reset(&self.path) {
+            Ok(copy) => {
+                log::info!("settings reset; the old file is {}", copy.display());
+                self.file_error = None;
+                self.save_error = None;
+                // Read as a change made by hand.
+                self.seen.clear();
+                self.seen.push('\0');
+                self.reload();
+            }
+            Err(error) => {
+                self.save_error = Some(format!("Не удалось сбросить настройки ({error})"));
+            }
+        }
+    }
+
     fn end_capture(&mut self, spec: Option<String>) {
         let was = std::mem::replace(&mut self.capturing, false);
         match spec {
@@ -748,14 +936,7 @@ impl Dictation {
 /// Short enough for the settings window; the log has the whole error.
 fn broken_file(error: &str) -> String {
     log::warn!("config file: {error}");
-    let line = error
-        .split_once("at line ")
-        .and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next());
-    let at = match line {
-        Some(line) => format!(", строка {line}"),
-        None => String::new(),
-    };
-    format!("Ошибка в файле настроек{at}. Пока она не исправлена, изменения не сохраняются.")
+    "Настройки повреждены: действуют прежние или стандартные, изменения не сохраняются.".into()
 }
 
 /// How long the invisible first window lives.
@@ -814,9 +995,28 @@ pub fn run(
     });
 
     let results = sender.clone();
-    let recognizer = Recognizer::spawn(&config, move |output| {
+    let load = loader(config.engine(), config.ort_library.clone());
+    let recognizer = Recognizer::spawn(load, move |output| {
         let _ = results.unbounded_send(Event::Recognizer(output));
     });
+    let results = sender.clone();
+    let mut library = Library::new(
+        Catalog::load(),
+        models::store_of(&config),
+        download::Settings::default(),
+        move |report| {
+            let _ = results.unbounded_send(Event::Library(report));
+        },
+    );
+    library.refresh();
+    let startup = library.startup(&config.model).map(|m| m.id.clone());
+    if let Some(model) = startup.as_deref().and_then(|id| library.catalog.get(id)) {
+        recognizer.switch(models::spec(&config, &library.store, model));
+    } else {
+        log::warn!("no usable model; showing the models page");
+        let _ = sender.unbounded_send(Event::ShowSettings);
+    }
+    let show_models = u64::from(startup.is_none());
 
     let (paster, jobs) = mpsc::channel::<(u64, String, PasteMethod)>();
     let results = sender.clone();
@@ -841,6 +1041,8 @@ pub fn run(
         activity: Activity::Idle,
         fillers: config.fillers,
         profanity: config.profanity,
+        models: Vec::new(),
+        model: None,
     };
     let tray = tray::spawn(sender.clone(), tray_view.clone());
     let file_error = file_error.as_deref().map(broken_file);
@@ -870,7 +1072,14 @@ pub fn run(
                 hotkey_registered: false,
                 requested_hotkey: None,
                 capturing: false,
-                model_ok: None,
+                model_ok: startup.is_none().then_some(false),
+                library,
+                model: None,
+                loading: startup,
+                picked: None,
+                live: true,
+                notice: None,
+                show_models,
                 failing: false,
                 tray_view,
                 window: Default::default(),

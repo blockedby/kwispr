@@ -41,6 +41,12 @@ pub enum DeviceKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Catalogue id of the chosen model.
+    pub model: String,
+    /// Where GGUF models are, shared with `kwispr-models.py`.
+    pub models_directory: PathBuf,
+    /// The `kwispr-engine` program; empty is the one beside this binary.
+    pub engine: PathBuf,
     pub model_family: String,
     pub model_directory: PathBuf,
     /// CPU threads of the main network, 1..8.
@@ -80,6 +86,9 @@ fn runtime_dir() -> PathBuf {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            model: crate::models::catalog::DEFAULT.into(),
+            models_directory: crate::models::store::default_models_directory(),
+            engine: PathBuf::new(),
             model_family: speech_core::gigaam::FAMILY.into(),
             model_directory: runtime_dir().join("model"),
             threads: 4,
@@ -101,7 +110,12 @@ impl Default for Config {
 impl Config {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
-        for path in [&mut config.model_directory, &mut config.ort_library] {
+        for path in [
+            &mut config.model_directory,
+            &mut config.models_directory,
+            &mut config.engine,
+            &mut config.ort_library,
+        ] {
             if let Ok(rest) = path.strip_prefix("~") {
                 *path = home().join(rest);
             }
@@ -125,6 +139,17 @@ impl Config {
             .map_err(|e| e.to_string())
             .and_then(|text| Self::parse(&text))
             .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn engine(&self) -> speech_core::remote::Engine {
+        let beside =
+            speech_core::remote::Engine::beside(&std::env::current_exe().unwrap_or_default());
+        if self.engine.as_os_str().is_empty() {
+            return beside;
+        }
+        let mut engine = speech_core::remote::Engine::beside(&self.engine);
+        engine.program = self.engine.clone();
+        engine
     }
 
     pub fn default_path() -> PathBuf {
@@ -164,6 +189,7 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         old.hotkey != new.hotkey,
         value(new.hotkey.as_str()),
     );
+    change("model", old.model != new.model, value(new.model.as_str()));
     change("mode", old.mode != new.mode, value(serialized(&new.mode)));
     change(
         "audio_device",
@@ -229,19 +255,21 @@ fn read(path: &Path) -> std::io::Result<String> {
     }
 }
 
-/// What "Открыть файл настроек" creates when there is no file yet.
-pub fn create_if_missing(path: &Path) -> std::io::Result<()> {
-    if path.exists() {
-        return Ok(());
-    }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(
-        path,
-        "# Настройки Kwispr Live. Все ключи необязательны; их список и значения:\n\
-         # kwispr-live --print-config\n",
-    )
+/// Puts a file that cannot be read aside as `.bak` and leaves an empty one, which means all
+/// defaults. An earlier copy is not overwritten.
+pub fn reset(path: &Path) -> std::io::Result<PathBuf> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let name = target.to_string_lossy();
+    let copy = (0..)
+        .map(|n| match n {
+            0 => PathBuf::from(format!("{name}.bak")),
+            n => PathBuf::from(format!("{name}.{n}.bak")),
+        })
+        .find(|copy| !copy.exists())
+        .expect("some name is free");
+    std::fs::copy(&target, &copy)?;
+    std::fs::write(&target, "")?;
+    Ok(copy)
 }
 
 #[cfg(test)]
@@ -340,6 +368,22 @@ mod tests {
             assert!(persist(&path, &old, &new).is_err(), "{broken}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
             std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_broken_file_is_reset_and_kept_aside() {
+        let path = temporary("reset");
+        std::fs::write(&path, "typo = 1\n").unwrap();
+        let copy = reset(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "typo = 1\n");
+        assert_eq!(Config::load(&path).unwrap(), Config::default());
+        std::fs::write(&path, "typo = 2\n").unwrap();
+        let second = reset(&path).unwrap();
+        assert_ne!(copy, second);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "typo = 1\n");
+        for file in [path, copy, second] {
+            std::fs::remove_file(file).unwrap();
         }
     }
 

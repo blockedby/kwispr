@@ -44,6 +44,8 @@ pub struct View {
     pub text: String,
     /// Bytes of `text` that will not change any more; the rest is drawn dimmer.
     pub confirmed: usize,
+    /// The model recognizes after the release: only a small panel, no place for text.
+    pub compact: bool,
 }
 
 impl View {
@@ -60,6 +62,7 @@ impl View {
             status,
             text,
             confirmed,
+            compact: false,
         }
     }
 
@@ -121,6 +124,15 @@ pub fn mark(levels: Levels, bars: Rgba, cursor: Rgba, line: f32) -> Div {
         )
 }
 
+/// The panel of a model that gives its text only after the release.
+pub fn compact(levels: Levels, bars: Rgba, label: &'static str) -> Div {
+    let colors = theme::palette(true);
+    panel(18., LINE)
+        .items_center()
+        .child(mark(levels, bars, colors.text, LINE))
+        .child(div().pr(px(4.)).child(label))
+}
+
 struct Overlay {
     view: Rc<RefCell<View>>,
     levels: Levels,
@@ -162,6 +174,21 @@ impl Render for Overlay {
             return div();
         }
         let colors = theme::palette(true);
+        if view.compact && !matches!(view.status, Status::Error(_)) {
+            let listening = view.status == Status::Listening;
+            let (bars, levels, label) = if listening {
+                (colors.coral, self.levels, "Слушаю")
+            } else {
+                (colors.muted, [0.15; 5], "Распознаю")
+            };
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .items_end()
+                .child(compact(levels, bars, label));
+        }
         let (bars, levels, text, color, dim_from) = match view.status {
             Status::Error(message) => (colors.coral, [0.; 5], message, colors.accent_text, None),
             status => {

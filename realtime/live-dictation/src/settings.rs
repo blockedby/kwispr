@@ -3,6 +3,7 @@
 //! every choice back as an event; it keeps no settings of its own.
 
 mod controls;
+mod models;
 mod stage;
 
 use std::{
@@ -22,11 +23,13 @@ use gpui::{
 };
 
 use crate::{
+    app::Notice,
     app::{Event, Sender},
-    config::{Config, DeviceKind, Mode, PasteMethod, Profanity},
+    config::{Config, Mode, PasteMethod, Profanity},
     devices::Device,
     instance,
     keys::{Press, spec_of},
+    models::Row,
     options::Change,
     theme::{self, FONT, Palette, faded},
 };
@@ -34,7 +37,7 @@ use crate::{
 const TITLE: &str = "Настройки диктовки";
 /// The visible panel.
 const WIDTH: f32 = 720.;
-const HEIGHT: f32 = 640.;
+const HEIGHT: f32 = 680.;
 const MIN_WIDTH: f32 = 700.;
 const MIN_HEIGHT: f32 = 480.;
 /// The invisible margin around it that holds the shadow and the resize edges.
@@ -82,6 +85,15 @@ pub struct State {
     pub meter_error: Option<String>,
     /// The text of the last dictation made into this window, and its number.
     pub tried: Option<(u64, String)>,
+    /// The catalogue with what is on disk.
+    pub models: Vec<Row>,
+    /// The model that recognizes now.
+    pub model: Option<String>,
+    /// A model being loaded into memory.
+    pub loading: Option<String>,
+    pub notice: Option<Notice>,
+    /// Grows when the app wants the models page shown.
+    pub show_models: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +114,15 @@ pub struct Settings {
     focus: HashMap<SharedString, FocusHandle>,
     root: FocusHandle,
     scroll: ScrollHandle,
+    /// The models page is shown.
+    page: bool,
+    list_scroll: ScrollHandle,
+    /// Child of the models list by id, to bring a focused row into view.
+    row_at: Vec<(String, usize)>,
+    /// «Ещё модели» is unfolded.
+    more: bool,
+    /// The model whose removal waits for a yes.
+    deleting: Option<String>,
     open: Option<Menu>,
     /// Items of the open menu, for the arrow keys.
     items: Vec<SharedString>,
@@ -145,6 +166,7 @@ fn is_dark(appearance: WindowAppearance) -> bool {
 
 impl Settings {
     fn new(state: State, sender: Sender, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let page = state.show_models > 0;
         let root = cx.focus_handle();
         window.focus(&root, cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
@@ -169,6 +191,11 @@ impl Settings {
             focus: HashMap::new(),
             root,
             scroll: ScrollHandle::new(),
+            page,
+            list_scroll: ScrollHandle::new(),
+            row_at: Vec::new(),
+            more: false,
+            deleting: None,
             open: None,
             items: Vec::new(),
             capturing: false,
@@ -203,6 +230,9 @@ impl Settings {
         }
         if state.tried != self.state.tried && state.tried.is_some() {
             self.tried_since = Some(Instant::now());
+        }
+        if state.show_models != self.state.show_models {
+            self.page = true;
         }
         self.state = state;
         cx.notify();
@@ -286,19 +316,43 @@ impl Settings {
     }
 
     /// A short window scrolls; what the keyboard reaches must be in view. The
-    /// content is little more than a window high, so its two ends are enough.
+    /// main content is little more than a window high, so its two ends are
+    /// enough; the models list is scrolled to the row.
     fn scroll_to_focused(&self, window: &Window) {
-        const LOWER: [&str; 4] = ["fillers", "profanity", "autostart", "open-file"];
+        const LOWER: [&str; 4] = ["fillers", "profanity", "autostart", "change-model"];
         let focused = self.focus.iter().find(|(_, h)| h.is_focused(window));
-        if let Some((id, _)) = focused {
-            let lower = LOWER.iter().any(|name| id.starts_with(name));
-            let y = if lower {
-                -self.scroll.max_offset().y
-            } else {
-                px(0.)
-            };
-            self.scroll.set_offset(point(px(0.), y));
+        let Some((id, _)) = focused else { return };
+        if self.page {
+            if let Some((_, child)) = self
+                .row_at
+                .iter()
+                .find(|(row, _)| id.ends_with(row.as_str()))
+            {
+                self.list_scroll.scroll_to_item(*child);
+            }
+            return;
         }
+        let lower = LOWER.iter().any(|name| id.starts_with(name));
+        let y = if lower {
+            -self.scroll.max_offset().y
+        } else {
+            px(0.)
+        };
+        self.scroll.set_offset(point(px(0.), y));
+    }
+
+    fn show_page(&mut self, models: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = models;
+        self.open = None;
+        self.deleting = None;
+        if self.capturing {
+            self.end_capture(None, cx);
+        }
+        // The control exists from the next frame on; its handle now.
+        let id: SharedString = if models { "back" } else { "change-model" }.into();
+        let handle = self.handle(&id, cx);
+        window.focus(&handle, cx);
+        cx.notify();
     }
 
     fn start_capture(&mut self) {
@@ -405,7 +459,11 @@ impl Settings {
                 cx.stop_propagation();
             }
             "escape" => {
-                if !self.close_menu(window, cx) {
+                if self.deleting.is_some() {
+                    self.stop_deleting(window, cx);
+                } else if self.page {
+                    self.show_page(false, window, cx);
+                } else if !self.close_menu(window, cx) {
                     window.remove_window();
                 }
                 cx.stop_propagation();
@@ -424,14 +482,32 @@ impl Settings {
         }
     }
 
-    fn banner(&self, colors: Palette) -> Option<AnyElement> {
-        let errors: Vec<&String> = [&self.state.file_error, &self.state.save_error]
+    fn banner(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let errors: Vec<String> = [&self.state.file_error, &self.state.save_error]
             .into_iter()
             .flatten()
+            .cloned()
             .collect();
         if errors.is_empty() {
             return None;
         }
+        let reset = self.state.file_error.is_some().then(|| {
+            self.pressable("reset", colors, cx, |this, _, _| {
+                this.send(Event::ResetSettings)
+            })
+            .flex_shrink_0()
+            .h(px(36.))
+            .px(px(14.))
+            .rounded(px(18.))
+            .flex()
+            .items_center()
+            .bg(colors.coral)
+            .text_color(colors.on_coral)
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .focus_visible(move |style| style.border_color(colors.text))
+            .child("Сбросить настройки")
+        });
         Some(
             div()
                 .mx(px(SIDE))
@@ -442,44 +518,20 @@ impl Settings {
                 .bg(faded(colors.coral, 0.16))
                 .text_color(colors.text)
                 .flex()
-                .flex_col()
-                .gap(px(4.))
-                .children(errors.into_iter().map(|e| div().child(e.clone())))
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .children(errors.into_iter().map(|e| div().child(e))),
+                )
+                .children(reset)
                 .into_any_element(),
         )
-    }
-
-    fn footer(&mut self, colors: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let device = match self.state.config.device {
-            DeviceKind::Cpu => "",
-            DeviceKind::Cuda => " · на видеокарте",
-        };
-        let note = if self.state.pending {
-            "Изменения начнут действовать после диктовки".to_string()
-        } else {
-            format!("GigaAM-v4 · работает без интернета{device}")
-        };
-        let link = self
-            .pressable("open-file", colors, cx, |this, _, _| {
-                this.send(Event::OpenFile)
-            })
-            .px(px(6.))
-            .py(px(2.))
-            .text_color(colors.muted)
-            .hover(move |style| style.text_color(colors.accent_text).underline())
-            .child("Файл настроек");
-        div()
-            .px(px(SIDE + 2.))
-            .pt(px(10.))
-            .pb(px(12.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .text_size(px(12.))
-            .text_color(colors.muted)
-            .child(note)
-            .child(link)
-            .into_any_element()
     }
 
     /// The draggable strip that replaces the title bar.
@@ -629,41 +681,31 @@ impl Render for Settings {
         let inner = (width - inset * 2.).max(MIN_WIDTH);
         let column = (inner - SIDE * 2. - GAP) / 2.;
 
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.extend(self.banner(colors));
-        let warned = !rows.is_empty();
-        rows.push(self.stage(warned, inner, colors, window, cx));
-        rows.push(self.groups(column, colors, cx));
-        rows.push(self.footer(colors, cx));
-
-        // A soft light behind the key: the shadow of a small disc.
-        let glow = div()
-            .absolute()
-            .left(px(SIDE + stage::KEYS_WIDTH / 2. - 30.))
-            .top(px(86.))
-            .size(px(60.))
-            .rounded(px(30.))
-            .shadow(vec![BoxShadow {
-                color: faded(colors.coral, if colors.dark { 0.55 } else { 0.45 }).into(),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(90.),
-                spread_radius: px(34.),
-                inset: false,
-            }]);
+        // 0 is the main view, 1 the models page; between them both slide.
+        let slide = self.tween("page", if self.page { 1. } else { 0. });
+        let main = (slide < 1.).then(|| self.main_page(inner, column, colors, window, cx));
+        let models = (slide > 0.).then(|| self.models_page(colors, cx));
+        let at = |offset: f32| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(offset * inner))
+                .w(px(inner))
+                .flex()
+                .flex_col()
+        };
         let body = div()
-            .id("scroll")
+            .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .flex()
-            .flex_col()
-            .children(rows.into_iter().map(|row| div().flex_shrink_0().child(row)));
+            .overflow_hidden()
+            .children(main.map(|page| at(-slide).child(page)))
+            .children(models.map(|page| at(1. - slide).child(page)));
         let panel = div()
             .relative()
             .flex()
             .flex_col()
-            .child(glow)
             .child(self.strip(colors, cx))
             .child(body);
         let frame = self
@@ -683,6 +725,49 @@ impl Render for Settings {
             window.request_animation_frame();
         }
         frame
+    }
+}
+
+impl Settings {
+    fn main_page(
+        &mut self,
+        inner: f32,
+        column: f32,
+        colors: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.extend(self.banner(colors, cx));
+        let warned = !rows.is_empty();
+        rows.push(self.stage(warned, inner, colors, window, cx));
+        rows.push(self.groups(column, colors, cx));
+        rows.push(self.model_surface(colors, cx));
+
+        // A soft light behind the key: the shadow of a small disc.
+        let glow = div()
+            .absolute()
+            .left(px(SIDE + stage::KEYS_WIDTH / 2. - 30.))
+            .top(px(44.))
+            .size(px(60.))
+            .rounded(px(30.))
+            .shadow(vec![BoxShadow {
+                color: faded(colors.coral, if colors.dark { 0.55 } else { 0.45 }).into(),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(90.),
+                spread_radius: px(34.),
+                inset: false,
+            }]);
+        div().relative().size_full().child(glow).child(
+            div()
+                .id("scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .flex()
+                .flex_col()
+                .children(rows.into_iter().map(|row| div().flex_shrink_0().child(row))),
+        )
     }
 }
 

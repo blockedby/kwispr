@@ -282,6 +282,13 @@ impl Settings {
             .map(|(_, text)| text.clone());
         let words = sample::words(&self.state.config);
         let still = self.motion <= 0.;
+        let after_release = self
+            .state
+            .model
+            .as_ref()
+            .or(self.state.loading.as_ref())
+            .and_then(|id| self.state.models.iter().find(|r| &r.id == id))
+            .is_some_and(|r| !r.live);
         let now = if still {
             STILL
         } else {
@@ -294,7 +301,7 @@ impl Settings {
                 *level = 0.35 + 0.65 * (phase.sin() * (phase * 0.37).cos()).abs();
             }
         }
-        let text = match tried {
+        let text = match tried.clone() {
             Some(tried) => div().child(tried),
             None => div().flex().flex_wrap().opacity(now.opacity).children(
                 words
@@ -304,12 +311,86 @@ impl Settings {
                     .map(|(i, w)| word(w, i, &now, still, window)),
             ),
         };
-        let caption = if tried_is_shown(self) {
+        let panel = if after_release && tried.is_none() {
+            // Listening, then recognizing, then the text that is pasted.
+            const LISTEN: f32 = 2.4;
+            const RECOGNIZE: f32 = 0.9;
+            let t = if still {
+                0.
+            } else {
+                self.clock.rem_euclid(LISTEN + RECOGNIZE + HOLD)
+            };
+            if t < LISTEN + RECOGNIZE {
+                let listening = t < LISTEN;
+                let mut levels: Levels = [0.15; 5];
+                if listening {
+                    for (i, level) in levels.iter_mut().enumerate() {
+                        let phase = self.clock * 9. + i as f32 * 1.7;
+                        *level = 0.35 + 0.65 * (phase.sin() * (phase * 0.37).cos()).abs();
+                    }
+                }
+                let panel = theme::palette(true);
+                Some(overlay::compact(
+                    levels,
+                    if listening { panel.coral } else { panel.muted },
+                    if listening {
+                        "Слушаю"
+                    } else {
+                        "Распознаю"
+                    },
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let caption = if after_release && !tried_is_shown(self) {
+            "Эта модель отдаёт текст после отпускания клавиши"
+        } else if tried_is_shown(self) {
             "Это распознано только что и никуда не вставлено"
         } else if self.state.config.mode == Mode::Hold {
             "Держите клавишу и говорите — проверьте прямо здесь"
         } else {
             "Нажмите, скажите фразу и нажмите ещё раз"
+        };
+        let shadow = vec![BoxShadow {
+            color: faded(rgb(0x000000), if colors.dark { 0.45 } else { 0.25 }).into(),
+            offset: point(px(0.), px(10.)),
+            blur_radius: px(28.),
+            spread_radius: px(0.),
+            inset: false,
+        }];
+        let height = px(PREVIEW_LINE * 3. + 32.);
+        let panel = match panel {
+            // As the overlay: a small panel at the right edge.
+            Some(panel) => div()
+                .h(height)
+                .flex()
+                .items_end()
+                .justify_end()
+                .child(panel.shadow(shadow)),
+            None => {
+                let text = if after_release && self.tried_since.is_none() {
+                    let pasted: Vec<_> = words.iter().filter_map(|w| w.pasted.as_deref()).collect();
+                    div().child(pasted.join(" "))
+                } else {
+                    text
+                };
+                div().child(
+                    overlay::panel(PREVIEW_TEXT, PREVIEW_LINE)
+                        .items_center()
+                        .min_h(height)
+                        .shadow(shadow)
+                        .child(overlay::mark(
+                            levels,
+                            theme::palette(true).coral,
+                            theme::palette(true).text,
+                            PREVIEW_LINE,
+                        ))
+                        .child(text.flex_1().min_w_0()),
+                )
+            }
         };
         div()
             .flex_1()
@@ -318,26 +399,7 @@ impl Settings {
             .flex_col()
             .justify_center()
             .gap(px(10.))
-            .child(
-                overlay::panel(PREVIEW_TEXT, PREVIEW_LINE)
-                    .items_center()
-                    .rounded(px(18.))
-                    .min_h(px(PREVIEW_LINE * 3. + 32.))
-                    .shadow(vec![BoxShadow {
-                        color: faded(rgb(0x000000), if colors.dark { 0.45 } else { 0.25 }).into(),
-                        offset: point(px(0.), px(10.)),
-                        blur_radius: px(28.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    .child(overlay::mark(
-                        levels,
-                        theme::palette(true).coral,
-                        theme::palette(true).text,
-                        PREVIEW_LINE,
-                    ))
-                    .child(text.flex_1().min_w_0()),
-            )
+            .child(panel)
             .child(
                 div()
                     .text_size(px(12.))

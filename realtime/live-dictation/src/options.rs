@@ -12,6 +12,8 @@ pub enum Change {
     StopDelay(u64),
     Fillers(bool),
     Profanity(Profanity),
+    /// The model that has just been loaded.
+    Model(String),
 }
 
 impl Change {
@@ -23,6 +25,7 @@ impl Change {
             Self::StopDelay(value) => config.stop_delay_ms = value,
             Self::Fillers(value) => config.fillers = value,
             Self::Profanity(value) => config.profanity = value,
+            Self::Model(value) => config.model = value,
         }
     }
 }

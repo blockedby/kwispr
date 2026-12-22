@@ -10,7 +10,8 @@ use text_cleanup::clean;
 
 use crate::{
     config::Config,
-    recognizer::{Output, Recognizer},
+    models::{self, catalog::Catalog},
+    recognizer::{Output, Recognizer, loader},
 };
 
 /// What `parec` delivers at once: 20 ms.
@@ -46,11 +47,26 @@ fn read(path: &Path) -> Result<Vec<f32>, String> {
 }
 
 /// Prints `raw<TAB>text` and `text<TAB>cleaned` for each file.
-pub fn run(config: &Config, files: &[String], full_speed: bool) -> Result<(), String> {
+pub fn run(config: &Config, model: &str, files: &[String], full_speed: bool) -> Result<(), String> {
+    let catalog = Catalog::load();
+    let model = catalog
+        .get(model)
+        .ok_or_else(|| format!("unknown model {model}"))?;
     let (sender, results) = mpsc::channel();
-    let recognizer = Recognizer::spawn(config, move |output| {
+    let load = loader(config.engine(), config.ort_library.clone());
+    let recognizer = Recognizer::spawn(load, move |output| {
         let _ = sender.send(output);
     });
+    recognizer.switch(models::spec(config, &models::store_of(config), model));
+    let started = Instant::now();
+    loop {
+        match results.recv().map_err(|e| e.to_string())? {
+            Output::Ready { .. } => break,
+            Output::LoadFailed { message, .. } => return Err(message),
+            _ => {}
+        }
+    }
+    eprintln!("model ready in {} ms", started.elapsed().as_millis());
     for (id, file) in (1..).zip(files) {
         let audio = read(Path::new(file))?;
         let started = Instant::now();
@@ -78,7 +94,7 @@ pub fn run(config: &Config, files: &[String], full_speed: bool) -> Result<(), St
                     break;
                 }
                 Output::Failed { failure, .. } => return Err(format!("{file}: {failure:?}")),
-                Output::Model(_) | Output::Text { .. } => {}
+                _ => {}
             }
         }
     }
