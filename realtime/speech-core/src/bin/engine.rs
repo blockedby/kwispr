@@ -11,6 +11,7 @@ use speech_core::{
     remote::LoadError,
     wire, StreamingSession,
 };
+use speech_core::{create_session, gigaam, Device, ModelDescription};
 
 extern "C" {
     fn dup2(old: i32, new: i32) -> i32;
@@ -27,6 +28,19 @@ fn take_stdout() -> io::Result<std::fs::File> {
     Ok(std::fs::File::from(pipe))
 }
 
+fn load_gigaam(request: wire::LoadGigaam) -> speech_core::Result<Box<dyn StreamingSession>> {
+    create_session(&ModelDescription {
+        family: gigaam::FAMILY.into(),
+        directory: request.directory.into(),
+        threads: request.threads,
+        device: Device::Cuda {
+            device_id: 0,
+            all_networks: true,
+        },
+        profile_prefix: None,
+    })
+}
+
 fn main() -> io::Result<()> {
     // The window lists them; one line each, best first.
     if std::env::args().any(|a| a == "--devices") {
@@ -40,7 +54,7 @@ fn main() -> io::Result<()> {
     let mut replies = take_stdout()?;
     // SAFETY: fd 0 is stdin, read only here.
     let mut requests = BufReader::new(unsafe { std::fs::File::from_raw_fd(0) });
-    let mut session: Option<CppSession> = None;
+    let mut session: Option<Box<dyn StreamingSession>> = None;
     loop {
         let (kind, payload) = match wire::read(&mut requests) {
             Ok(frame) => frame,
@@ -53,10 +67,21 @@ fn main() -> io::Result<()> {
                 match wire::Load::decode(&payload).map(|request| CppSession::load(&request)) {
                     Some(Ok(loaded)) => {
                         let device = loaded.info().encode().into_bytes();
-                        session = Some(loaded);
+                        session = Some(Box::new(loaded));
                         (wire::OK, device)
                     }
                     Some(Err(LoadError::NoMemory(m))) => (wire::NO_MEMORY, m.into_bytes()),
+                    Some(Err(error)) => (wire::FAILED, error.to_string().into_bytes()),
+                    None => (wire::FAILED, b"bad request".to_vec()),
+                }
+            }
+            (wire::LOAD_GIGAAM, _) => {
+                session = None;
+                match wire::LoadGigaam::decode(&payload).map(load_gigaam) {
+                    Some(Ok(loaded)) => {
+                        session = Some(loaded);
+                        (wire::OK, Vec::new())
+                    }
                     Some(Err(error)) => (wire::FAILED, error.to_string().into_bytes()),
                     None => (wire::FAILED, b"bad request".to_vec()),
                 }

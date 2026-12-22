@@ -106,16 +106,62 @@ pub struct RemoteSession {
     reply_timeout: Duration,
 }
 
+/// What the engine needs to reach CUDA: its own ONNX Runtime and one card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cuda {
+    /// Holds `libonnxruntime.so`, its providers and cuDNN.
+    pub libraries: PathBuf,
+    /// The card's `GPU-…` UUID.
+    pub uuid: String,
+}
+
 impl RemoteSession {
     pub fn load(engine: &Engine, request: &wire::Load) -> Result<Self, LoadError> {
+        Self::start(
+            engine,
+            engine.command(),
+            wire::LOAD,
+            &request.encode(),
+            request.live,
+        )
+    }
+
+    /// The live GigaAM-v4 on a CUDA card. ONNX Runtime is loaded once per process, so the
+    /// GPU build of it lives in this one; ending it returns the card's memory.
+    pub fn load_gigaam(
+        engine: &Engine,
+        cuda: &Cuda,
+        request: &wire::LoadGigaam,
+    ) -> Result<Self, LoadError> {
+        let mut with_cuda = engine.clone();
+        // cuDNN is looked for beside the engine's own libraries.
+        let mut path = cuda.libraries.as_os_str().to_owned();
+        if let Some(libraries) = &engine.libraries {
+            path.push(":");
+            path.push(libraries);
+        }
+        with_cuda.libraries = Some(path.into());
+        let mut command = with_cuda.command();
+        command
+            .env("ORT_DYLIB_PATH", cuda.libraries.join("libonnxruntime.so"))
+            .env("CUDA_VISIBLE_DEVICES", &cuda.uuid);
+        Self::start(engine, command, wire::LOAD_GIGAAM, &request.encode(), true)
+    }
+
+    fn start(
+        engine: &Engine,
+        mut command: Command,
+        kind: u8,
+        payload: &[u8],
+        live: bool,
+    ) -> Result<Self, LoadError> {
         if !engine.program.is_file() {
             return Err(LoadError::NoEngine(format!(
                 "no {}",
                 engine.program.display()
             )));
         }
-        let mut child = engine
-            .command()
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -137,12 +183,12 @@ impl RemoteSession {
             child,
             requests,
             replies,
-            live: request.live,
+            live,
             device: None,
             dead: false,
             reply_timeout: REPLY_TIMEOUT,
         };
-        match session.ask(wire::LOAD, &request.encode(), LOAD_TIMEOUT) {
+        match session.ask(kind, payload, LOAD_TIMEOUT) {
             Ok((wire::OK, payload)) => {
                 session.device = device::Info::decode(&String::from_utf8_lossy(&payload));
                 Ok(session)

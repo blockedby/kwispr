@@ -111,6 +111,8 @@ pub struct State {
     pub compute: Option<Option<Vec<device::Info>>>,
     /// Where the GGUF model in use runs.
     pub runs_on: Option<device::Info>,
+    /// Why the live model is not on the chosen card.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

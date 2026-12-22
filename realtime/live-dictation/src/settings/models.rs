@@ -587,15 +587,21 @@ impl Settings {
         let (mut line, bad) = match &listed {
             None => ("Смотрю, что есть в этом компьютере…".into(), false),
             Some(None) => (
-                "Список устройств недоступен: движок распознавания не отвечает.".into(),
+                if model.as_ref().is_some_and(|m| m.id == DEFAULT) {
+                    "Список устройств недоступен: движок не отвечает. GigaAM-v4 считает на процессоре."
+                } else {
+                    "Список устройств недоступен: движок распознавания не отвечает."
+                }
+                .into(),
                 true,
             ),
             Some(Some(_)) => compute::line(&compute::View {
                 choice: &choice,
                 devices: &devices,
                 model: model.as_ref().map(|m| m.name.as_str()),
-                fixed: model.as_ref().is_some_and(|m| m.id == DEFAULT),
+                gigaam: model.as_ref().is_some_and(|m| m.id == DEFAULT),
                 runs_on: self.state.runs_on.as_ref(),
+                note: self.state.note.as_deref(),
                 second: match &self.state.refine {
                     refine::State::Ready(device) => device.as_ref(),
                     _ => None,

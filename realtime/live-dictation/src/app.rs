@@ -145,6 +145,8 @@ struct Dictation {
     placed: String,
     /// Where the GGUF model in use runs.
     runs_on: Option<device::Info>,
+    /// Why the live model is not on the chosen card.
+    note: Option<String>,
     /// The live recognizer's text of the dictation in its second pass, and when it began.
     second: Option<(u64, String, Instant)>,
     overlay: overlay::Controller,
@@ -269,7 +271,7 @@ impl Dictation {
         }
     }
 
-    /// Moves the GGUF model to the newly chosen device. The second pass follows by itself:
+    /// Moves the model to the newly chosen device. The second pass follows by itself:
     /// its description holds the choice too.
     fn place(&mut self) {
         if self.placed == self.options.active.compute {
@@ -287,11 +289,10 @@ impl Dictation {
         else {
             return;
         };
-        if self.is_gguf(&id) {
-            self.notice = None;
-            self.loading = Some(id.clone());
-            self.load(&id);
-        }
+        // GigaAM-v4 too: an NVIDIA card takes it off the processor.
+        self.notice = None;
+        self.loading = Some(id.clone());
+        self.load(&id);
     }
 
     /// Whether the chosen device has a say in where `id` runs.
@@ -472,6 +473,7 @@ impl Dictation {
             refine: self.refine_state.clone(),
             compute: self.compute.clone(),
             runs_on: self.runs_on.clone(),
+            note: self.note.clone(),
         }
     }
 
@@ -807,9 +809,15 @@ impl Dictation {
                     self.model_ok = None;
                 }
             }
-            Output::Ready { id, live, device } => {
+            Output::Ready {
+                id,
+                live,
+                device,
+                note,
+            } => {
                 log::info!("active model {id}");
                 self.runs_on = device;
+                self.note = note;
                 self.loading = None;
                 self.model_ok = Some(true);
                 self.live = live;
@@ -1327,6 +1335,7 @@ pub fn run(
                 compute: None,
                 placed: placed.clone(),
                 runs_on: None,
+                note: None,
                 second: None,
                 overlay: Default::default(),
                 tray,

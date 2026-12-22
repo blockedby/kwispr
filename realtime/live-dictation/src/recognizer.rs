@@ -12,11 +12,12 @@ use std::{
 };
 
 use speech_core::{
-    Event, StreamingSession, create_session, device,
+    Event, ModelDescription, StreamingSession, create_session, device,
     remote::{Engine, LoadError, RemoteSession},
 };
 
 use crate::{
+    cuda::{self, Cuda},
     models::{Source, Spec},
     state::Failure,
 };
@@ -76,8 +77,10 @@ pub enum Output {
     Ready {
         id: String,
         live: bool,
-        /// Where a GGUF model runs.
+        /// Where the model runs; `None` for GigaAM-v4 on the processor.
         device: Option<device::Info>,
+        /// Why it is not where it was asked to be.
+        note: Option<String>,
     },
     /// The old model was removed from memory to make room for `id`.
     Unloaded {
@@ -133,19 +136,19 @@ pub fn loader(engine: Engine, ort_library: std::path::PathBuf) -> Loader {
                 Box::new(session) as Session
             }),
             // Without the library `ort` panics instead of returning an error.
-            Source::Gigaam(_) if !ort_library.is_file() => Err(LoadError::Failed(format!(
-                "no ONNX Runtime at {}",
-                ort_library.display()
-            ))),
-            Source::Gigaam(description) => std::panic::catch_unwind(|| {
-                let mut session = create_session(description)?;
-                // The first inference is slow; spend it here.
-                session.push(&vec![0.0; PACKET * 4])?;
-                session.finish()?;
-                Ok(session)
-            })
-            .unwrap_or_else(|_| Err(speech_core::Error::Model("ONNX Runtime failed".into())))
-            .map_err(|e: speech_core::Error| LoadError::Failed(e.to_string())),
+            Source::Gigaam(description, Cuda::Off) => on_processor(description, &ort_library),
+            Source::Gigaam(description, Cuda::Blocked(why)) => {
+                on_processor(description, &ort_library).map(|s| cuda::noted(s, why))
+            }
+            Source::Gigaam(description, Cuda::On(target)) => {
+                cuda::load(&engine, target, &description.directory)
+                    .and_then(|s| warmed(s).map_err(|e| LoadError::Failed(e.to_string())))
+                    .or_else(|error| {
+                        log::warn!("CUDA failed, staying on the processor: {error}");
+                        on_processor(description, &ort_library)
+                            .map(|s| cuda::noted(s, cuda::FAILED))
+                    })
+            }
         };
         match &loaded {
             Ok(_) => log::info!(
@@ -157,6 +160,26 @@ pub fn loader(engine: Engine, ort_library: std::path::PathBuf) -> Loader {
         }
         loaded
     })
+}
+
+/// The first inference is slow; spend it here.
+fn warmed(mut session: Session) -> speech_core::Result<Session> {
+    session.push(&vec![0.0; PACKET * 4])?;
+    session.finish()?;
+    Ok(session)
+}
+
+fn on_processor(description: &ModelDescription, ort_library: &std::path::Path) -> Loaded {
+    // Without the library `ort` panics instead of returning an error.
+    if !ort_library.is_file() {
+        return Err(LoadError::Failed(format!(
+            "no ONNX Runtime at {}",
+            ort_library.display()
+        )));
+    }
+    std::panic::catch_unwind(|| warmed(create_session(description)?))
+        .unwrap_or_else(|_| Err(speech_core::Error::Model("ONNX Runtime failed".into())))
+        .map_err(|e| LoadError::Failed(e.to_string()))
 }
 
 /// For the user.
@@ -296,6 +319,17 @@ impl<O: FnMut(Output)> Worker<O> {
         }
     }
 
+    fn report_ready(&mut self, id: String, live: bool) {
+        let device = self.session().and_then(|s| s.device().cloned());
+        let note = self.session().and_then(|s| s.note().map(str::to_owned));
+        (self.output)(Output::Ready {
+            id,
+            live,
+            device,
+            note,
+        });
+    }
+
     fn switch(&mut self, spec: Spec) {
         if self
             .active
@@ -305,12 +339,7 @@ impl<O: FnMut(Output)> Worker<O> {
             self.wanted = None;
             self.ready = None;
             let live = self.session().is_some_and(|s| s.live());
-            let device = self.session().and_then(|s| s.device().cloned());
-            (self.output)(Output::Ready {
-                id: spec.id,
-                live,
-                device,
-            });
+            self.report_ready(spec.id, live);
             return;
         }
         self.wanted = Some(spec.clone());
@@ -355,11 +384,10 @@ impl<O: FnMut(Output)> Worker<O> {
         match loaded {
             Ok(session) => {
                 let live = session.live();
-                let device = session.device().cloned();
                 let id = spec.id.clone();
                 self.active = Some((spec, Some(session)));
                 release_memory();
-                (self.output)(Output::Ready { id, live, device });
+                self.report_ready(id, live);
             }
             Err(error) => {
                 let id = spec.id.clone();
@@ -432,8 +460,43 @@ impl<O: FnMut(Output)> Worker<O> {
                 text: self.text.clone(),
             }),
             Ok(()) => {}
-            Err(error) => self.broke(error),
+            Err(error) => {
+                if !self.fall_back(&error) {
+                    self.broke(error);
+                }
+            }
         }
+    }
+
+    /// A card that failed mid-dictation hands over to the processor, which hears the
+    /// recording from its start: nothing said is lost.
+    fn fall_back(&mut self, error: &speech_core::Error) -> bool {
+        let Some((spec, _)) = &self.active else {
+            return false;
+        };
+        let mut spec = spec.clone();
+        let Source::Gigaam(_, cuda @ Cuda::On(_)) = &mut spec.source else {
+            return false;
+        };
+        log::error!("CUDA failed during a dictation: {error}");
+        *cuda = Cuda::Blocked(cuda::FAILED.into());
+        // The dead engine goes first; choosing the card again tries it again.
+        if let Some((_, session)) = &mut self.active {
+            *session = None;
+        }
+        let Ok(mut session) = (self.load)(&spec) else {
+            return false;
+        };
+        session.reset();
+        let live = session.live();
+        let id = spec.id.clone();
+        self.active = Some((spec, Some(session)));
+        self.report_ready(id, live);
+        self.text = Text::default();
+        self.pending.clear();
+        let recorded = std::mem::take(&mut self.recorded);
+        self.audio(recorded);
+        true
     }
 
     fn finish(&mut self) {
@@ -464,7 +527,14 @@ impl<O: FnMut(Output)> Worker<O> {
                 (self.output)(output);
                 self.ended();
             }
-            Err(error) => self.broke(error),
+            Err(error) => {
+                // The last samples are in the recording already.
+                if self.fall_back(&error) {
+                    self.finish();
+                } else {
+                    self.broke(error);
+                }
+            }
         }
     }
 
@@ -551,7 +621,10 @@ mod tests {
         struct Fake(String);
 
         impl StreamingSession for Fake {
-            fn push(&mut self, _: &[f32]) -> speech_core::Result<Vec<Event>> {
+            fn push(&mut self, samples: &[f32]) -> speech_core::Result<Vec<Event>> {
+                if self.0 == "crashes" && samples.len() == PACKET {
+                    return Err(speech_core::Error::Runtime("gone".into()));
+                }
                 Ok(Vec::new())
             }
             fn finish(&mut self) -> speech_core::Result<Vec<Event>> {
@@ -809,6 +882,64 @@ mod tests {
             rig.expect(&["failed a, active ", "error Model"]);
             rig.dictate(2);
             rig.expect(&["ready a", "done a"]);
+        }
+
+        #[test]
+        fn a_card_that_fails_mid_dictation_loses_nothing() {
+            for (samples, fails) in [(PACKET * 2, "push"), (100, "finish")] {
+                let load: Loader = Arc::new(|spec: &Spec| {
+                    let on_card = matches!(spec.source, Source::Gigaam(_, Cuda::On(_)));
+                    let name = if on_card { "crashes" } else { "processor" };
+                    Ok(Box::new(Fake(name.into())) as Session)
+                });
+                let (sender, out) = mpsc::channel();
+                let recognizer = Recognizer::spawn(load, move |output| {
+                    let _ = sender.send(match output {
+                        Output::Ready { id, .. } => format!("ready {id}"),
+                        Output::Done { text, audio, .. } => {
+                            format!("done {} {}", text.all(), audio.len())
+                        }
+                        Output::Failed { .. } => "error".into(),
+                        _ => return,
+                    });
+                });
+                recognizer.switch(on_card());
+                recognizer.start(1);
+                recognizer.audio(1, vec![0.0; samples]);
+                recognizer.finish(1);
+                let said: Vec<_> = (0..3)
+                    .map(|_| out.recv_timeout(Duration::from_secs(5)).unwrap())
+                    .collect();
+                let done = format!("done processor {samples}");
+                assert_eq!(said, ["ready g", "ready g", done.as_str()], "{fails}");
+            }
+        }
+
+        fn on_card() -> Spec {
+            let card = device::Info {
+                class: device::Class::Card,
+                pci: String::new(),
+                uuid: String::new(),
+                free_mib: 0,
+                total_mib: 0,
+                name: String::new(),
+            };
+            Spec {
+                id: "g".into(),
+                source: Source::Gigaam(
+                    ModelDescription {
+                        family: String::new(),
+                        directory: Default::default(),
+                        threads: 1,
+                        device: Default::default(),
+                        profile_prefix: None,
+                    },
+                    Cuda::On(cuda::Target {
+                        card,
+                        component: Default::default(),
+                    }),
+                ),
+            }
         }
 
         #[test]

@@ -12,8 +12,9 @@ transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["dy
 [features]
 # Registers the CUDA execution provider; needs a CUDA build of ONNX Runtime at run time.
 cuda = ["ort/cuda"]
-# The GGUF engine and the `kwispr-engine` process; needs cmake and the Vulkan SDK to build.
-transcribe-cpp = ["dep:transcribe-cpp"]
+# The GGUF engine and the `kwispr-engine` process, which also runs GigaAM-v4 on CUDA;
+# needs cmake and the Vulkan SDK to build.
+transcribe-cpp = ["dep:transcribe-cpp", "cuda"]
 
 [[bin]]
 name = "kwispr-engine"
