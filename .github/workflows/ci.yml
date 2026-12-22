@@ -66,6 +66,46 @@ jobs:
         env:
           KWISPR_KDE_EPHEMERAL: ${{ github.event_name == 'pull_request' && inputs.ref == '' && '1' || '0' }}
         run: ./kde-whisper/scripts/podman-test.sh
+  realtime:
+    needs: lint
+    if: needs.lint.outputs.realtime != 'skip'
+    name: realtime (test, clippy, fmt)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      # Both feature sets and a loaded copy of the image do not leave much room.
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+      - uses: docker/setup-buildx-action@v3
+      - name: Prepare dependency recipe
+        run: cat realtime/Containerfile scripts/ci/realtime-deps.containerfile > "$RUNNER_TEMP/Realtime.Containerfile"
+      - uses: docker/build-push-action@v6
+        with:
+          context: realtime
+          file: ${{ runner.temp }}/Realtime.Containerfile
+          tags: kwispr-realtime-ci
+          load: true
+          # As in the rust job: main and manual runs seed, everything else reads.
+          cache-from: type=gha,scope=realtime-deps
+          cache-to: ${{ inputs.ref == '' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'type=gha,scope=realtime-deps,mode=min' || '' }}
+      - name: Format, test and lint the checkout against compiled dependencies
+        # One container, so the engine build and the workspace crates are reused.
+        # The whole repository is mounted: tests read ../models and ../kwispr-models.py.
+        run: |
+          docker run --rm -v "$PWD":/repo:ro kwispr-realtime-ci bash -euxc '
+            cargo fmt --check
+            cargo test --locked
+            cargo test --locked --features speech-core/transcribe-cpp
+            cargo clippy --locked --all-targets -- -D warnings
+            cargo clippy --locked --all-targets --features speech-core/transcribe-cpp -- -D warnings
+            df -h /
+          '
   rust:
     needs: lint
     if: needs.lint.outputs.rust != 'skip'
@@ -96,6 +136,7 @@ jobs:
   lint:
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
+      realtime: ${{ steps.scope.outputs.realtime }}
       kde: ${{ steps.scope.outputs.kde }}
     name: workflow and shell syntax
     runs-on: ubuntu-24.04
@@ -122,6 +163,7 @@ jobs:
             fi
           }
           select_job rust rust-local-stt .cargo rust-toolchain rust-toolchain.toml
+          select_job realtime realtime kwispr-models.py .cargo
           select_job kde kde-whisper README.md docs/kde-whisper.md 'kwispr*.py' kwispr.sh kwispr_meetings sounds
       - name: actionlint
         run: docker run --rm -v "$PWD":/repo:ro -w /repo docker.io/rhysd/actionlint:1.7.7 -color

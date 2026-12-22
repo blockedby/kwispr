@@ -138,14 +138,16 @@ manually, and as the `checks` stage of a release:
 |---|---|---|
 | `python (shell, installer, meetings, other)` | `python3 -m unittest` in four parallel, disjoint shards ([`python-tests.py`](../scripts/ci/python-tests.py)); the slow installer contract tests get their own shard | ubuntu-24.04 + Python 3.13, ffmpeg, jq |
 | `kde-whisper` | `./kde-whisper/scripts/podman-test.sh` (CMake build + full ctest, offscreen Qt) | Arch container via Podman |
+| `realtime` | `fmt --check`, then tests and clippy (warnings are errors) with and without `speech-core/transcribe-cpp` | Arch container from `realtime/Containerfile` |
 | `rust-local-stt` | `cargo test --locked` in the `rust-local-stt/Containerfile` builder | Arch container via Podman |
 | `lint` | actionlint for workflows, `bash -n` for shell scripts | ubuntu-24.04 |
 
-On PRs, lint compares the entire tested merge tree against its base. Rust and
-KDE skip unrelated changes; edits to the CI workflow, CI scripts or shared
-model catalog run both. KDE also tracks its documentation and bundled files.
-Pushes to `main`, manual runs and release checks always run both native suites,
-including Vulkan. No PR build cache or package binaries feed release builds.
+On PRs, lint compares the entire tested merge tree against its base. Rust,
+realtime and KDE skip unrelated changes; edits to the CI workflow, CI scripts or
+shared model catalog run all three. Realtime also tracks `kwispr-models.py`,
+which its tests run, and KDE its documentation and bundled files. Pushes to
+`main`, manual runs and release checks always run all native suites, including
+Vulkan. No PR build cache or package binaries feed release builds.
 
 KDE PR checks install the same Arch dependencies in a disposable Podman
 container and run the full suite there, without saving a builder image. The
@@ -160,6 +162,14 @@ lockfile, vendored sources and CI recipe. The test step mounts the actual
 checkout read-only and always recompiles the application and runs its tests.
 The Rust job went from 8m03s uncached to 2m16s warm. Neither native job
 requires registry credentials or package write permissions.
+
+The realtime job caches its builder the same way (scope `realtime-deps`), with
+the dependencies of both feature sets compiled in one layer
+([`realtime-deps.containerfile`](../scripts/ci/realtime-deps.containerfile)).
+One job with one image stores the shared crates once. It builds without debug
+info, drops the CMake intermediates of `transcribe.cpp` and removes unused SDKs
+from the runner, to fit its disk and the repository's 10 GB cache quota, which
+both Rust caches share. GitHub evicts the least recently used entries beyond it.
 
 Native packages are **not** built on every PR (each takes tens of minutes);
 they run in the release workflow and in the manual candidates workflow.
