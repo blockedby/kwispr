@@ -3,8 +3,8 @@
 use std::{
     ffi::OsString,
     fs::File,
-    io::{self, Read, Seek as _},
-    os::unix::fs::OpenOptionsExt as _,
+    io::{self, Read, Seek as _, Write as _},
+    os::unix::{fs::OpenOptionsExt as _, net::UnixStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -17,7 +17,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{config::Config, service::audio};
+use crate::service::audio;
 
 const RATE: usize = speech_core::SAMPLE_RATE as usize;
 /// A part sent at once, well under the API's limits of 30 minutes and 100 MB.
@@ -31,25 +31,25 @@ const PATIENCE: Duration = Duration::from_secs(10 * 60);
 const BOUNDARY: &str = "kwispr-mcp-4f1d9a7c2b8e4e0a9d6c3b5a7e1f0c28";
 
 pub struct Setup {
-    /// The config file of the app, read on every call for its port.
-    config: PathBuf,
+    /// The private socket of the app.
+    socket: Option<PathBuf>,
     ffmpeg: OsString,
     ffprobe: OsString,
 }
 
 impl Setup {
-    pub fn new(config: PathBuf) -> Self {
+    pub fn new(socket: Option<PathBuf>) -> Self {
         Self {
-            config,
+            socket,
             ffmpeg: "ffmpeg".into(),
             ffprobe: "ffprobe".into(),
         }
     }
 
     #[cfg(test)]
-    pub fn without_ffmpeg(config: PathBuf) -> Self {
+    pub fn without_ffmpeg(socket: PathBuf) -> Self {
         Self {
-            config,
+            socket: Some(socket),
             ffmpeg: "/nonexistent/ffmpeg".into(),
             ffprobe: "/nonexistent/ffprobe".into(),
         }
@@ -81,7 +81,7 @@ pub fn list() -> Value {
                 the words said in a file on this computer. Returns the whole transcript as plain \
                 text, without timestamps or speaker names. Recognition runs on this computer: \
                 the audio is not uploaded anywhere. Long files are handled; they can take \
-                minutes. Needs the Kwispr Live app running with its access for other programs \
+                minutes. Needs the Kwispr Live app running with «MCP для нейронок» \
                 switched on. The default model recognizes Russian; see list_models for others. \
                 It cannot record from a microphone.",
             "inputSchema": {
@@ -150,7 +150,7 @@ pub fn call(
     };
     match tool {
         Tool::Models => {
-            let api = Api::reach(&setup.config)?;
+            let api = Api::reach(setup.socket.as_deref())?;
             let models = api.models()?;
             Ok(vec![match models.split_first() {
                 None => "No speech model is installed. Ask the user to download one in the \
@@ -169,7 +169,7 @@ pub fn call(
             let path = text("path")?.ok_or("`path` is required")?;
             let fields = [("model", text("model")?), ("language", text("language")?)];
             let file = open(Path::new(path))?;
-            let api = Api::reach(&setup.config)?;
+            let api = Api::reach(setup.socket.as_deref())?;
             transcribe(setup, &api, file, &fields, stop, progress)
         }
     }
@@ -402,57 +402,79 @@ fn transcribe(
     Ok(result)
 }
 
-/// The app's API on this computer.
+/// The app's API, over its private socket.
 struct Api {
-    agent: ureq::Agent,
-    base: String,
+    socket: PathBuf,
 }
 
-const SWITCH_ON: &str = "Ask the user to start Kwispr Live and to switch on «Доступ для других \
-                         программ» (access for other programs) in its settings, then try again.";
+const SWITCH_ON: &str = "Ask the user to start Kwispr Live, open «Доступ для программ» and switch \
+                         on «MCP для нейронок», then try again.";
+const LOST: &str = "the connection to Kwispr Live was lost.";
+/// For one answer: the longest part takes far less.
+const ANSWER: Duration = Duration::from_secs(30 * 60);
 
 impl Api {
     /// An error that tells what to turn on, unless the app answers.
-    fn reach(config: &Path) -> Result<Arc<Self>, String> {
-        let config = Config::load(config)
-            .map_err(|e| format!("the config of Kwispr Live cannot be read: {e}"))?;
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            // Never through a proxy of the environment: the audio stays here.
-            .proxy(None)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(2)))
-            .timeout_global(Some(Duration::from_secs(30 * 60)))
-            .build()
-            .into();
+    fn reach(socket: Option<&Path>) -> Result<Arc<Self>, String> {
         let api = Self {
-            agent,
-            base: format!("http://127.0.0.1:{}", config.api_port),
+            socket: socket
+                .ok_or("XDG_RUNTIME_DIR is not set, so Kwispr Live cannot be found")?
+                .to_owned(),
         };
         let healthy = api
-            .agent
-            .get(format!("{}/health", api.base))
-            .config()
-            .timeout_global(Some(Duration::from_secs(5)))
-            .build()
-            .call()
-            .ok()
-            .and_then(|r| r.into_body().read_to_string().ok())
-            .and_then(|body| serde_json::from_str::<Value>(&body).ok())
-            .is_some_and(|body| body["status"] == "ok");
+            .request("GET", "/health", None, &[], Duration::from_secs(5))
+            .is_ok_and(|(status, body)| status == 200 && body["status"] == "ok");
         if healthy {
             Ok(Arc::new(api))
         } else {
-            Err(format!(
-                "Kwispr Live does not answer on 127.0.0.1:{}. {SWITCH_ON}",
-                config.api_port
-            ))
+            Err(format!("Kwispr Live does not answer. {SWITCH_ON}"))
         }
     }
 
+    /// One request on a connection of its own, which the app closes after the answer.
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        kind: Option<&str>,
+        body: &[u8],
+        patience: Duration,
+    ) -> Result<(u16, Value), String> {
+        let lost = |_: io::Error| format!("{LOST} {SWITCH_ON}");
+        let mut stream = UnixStream::connect(&self.socket).map_err(lost)?;
+        stream.set_read_timeout(Some(patience)).map_err(lost)?;
+        stream.set_write_timeout(Some(patience)).map_err(lost)?;
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if let Some(kind) = kind {
+            head += &format!("Content-Type: {kind}\r\n");
+        }
+        head += "\r\n";
+        // A refused request may be answered before all of it has been sent.
+        let _ = stream
+            .write_all(head.as_bytes())
+            .and_then(|()| stream.write_all(body));
+        let mut answer = Vec::new();
+        stream
+            .take(64 << 20)
+            .read_to_end(&mut answer)
+            .map_err(lost)?;
+        let answer = String::from_utf8_lossy(&answer);
+        let (head, body) = answer
+            .split_once("\r\n\r\n")
+            .ok_or_else(|| format!("{LOST} {SWITCH_ON}"))?;
+        let status = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("{LOST} {SWITCH_ON}"))?;
+        Ok((status, serde_json::from_str(body).unwrap_or_default()))
+    }
+
     fn models(&self) -> Result<Vec<String>, String> {
-        let response = self.agent.get(format!("{}/v1/models", self.base)).call();
-        let (status, body) = read(response)?;
+        let (status, body) = self.request("GET", "/v1/models", None, &[], ANSWER)?;
         if status != 200 {
             return Err(said(status, &body));
         }
@@ -513,12 +535,14 @@ impl Api {
             let (reply, answer) = mpsc::channel();
             let (api, body) = (self.clone(), body.clone());
             std::thread::spawn(move || {
-                let response = api
-                    .agent
-                    .post(format!("{}/v1/audio/transcriptions", api.base))
-                    .content_type(format!("multipart/form-data; boundary={BOUNDARY}"))
-                    .send(&body[..]);
-                let _ = reply.send(read(response));
+                let kind = format!("multipart/form-data; boundary={BOUNDARY}");
+                let _ = reply.send(api.request(
+                    "POST",
+                    "/v1/audio/transcriptions",
+                    Some(&kind),
+                    &body,
+                    ANSWER,
+                ));
             });
             let (status, body) = loop {
                 match answer.recv_timeout(TICK) {
@@ -546,21 +570,6 @@ impl Api {
             }
         }
     }
-}
-
-fn read(
-    response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Result<(u16, Value), String> {
-    let lost = |_| format!("the connection to Kwispr Live was lost. {SWITCH_ON}");
-    let response = response.map_err(lost)?;
-    let status = response.status().as_u16();
-    let body = response
-        .into_body()
-        .with_config()
-        .limit(64 << 20)
-        .read_to_string()
-        .map_err(lost)?;
-    Ok((status, serde_json::from_str(&body).unwrap_or_default()))
 }
 
 /// The API's own words about an error.

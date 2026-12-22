@@ -1,6 +1,10 @@
 //! `~/.config/kwispr/live.toml`: the app's own file, never `config.env`.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write as _,
+    os::unix::fs::OpenOptionsExt as _,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use text_cleanup::ProfanityMode;
@@ -74,6 +78,11 @@ pub struct Config {
     /// Other programs on this computer may recognize speech over HTTP.
     pub api: bool,
     pub api_port: u16,
+    /// The URL is open to the local network too, for requests that carry `api_key`.
+    pub api_lan: bool,
+    pub api_key: String,
+    /// AI agents may recognize speech in files, over a private socket.
+    pub mcp: bool,
     /// The user's own words; they apply whether or not the builtin terms do.
     pub words: Vec<OwnWord>,
 }
@@ -95,6 +104,17 @@ fn runtime_dir() -> PathBuf {
     home().join(".local/share/kwispr-live")
 }
 
+/// The ONNX Runtime installed with `program`, in `lib/` beside its `bin/` (a package or
+/// `setup-dev.sh`); else the per-user one, for a program run from a build directory.
+fn ort_library(program: &Path) -> PathBuf {
+    program
+        .parent()
+        .and_then(Path::parent)
+        .map(|prefix| prefix.join("lib/libonnxruntime.so"))
+        .filter(|library| library.is_file())
+        .unwrap_or_else(|| runtime_dir().join("lib/libonnxruntime.so"))
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -105,7 +125,7 @@ impl Default for Config {
             model_directory: runtime_dir().join("model"),
             threads: 4,
             device: DeviceKind::Cpu,
-            ort_library: runtime_dir().join("lib/libonnxruntime.so"),
+            ort_library: ort_library(&std::env::current_exe().unwrap_or_default()),
             audio_device: String::new(),
             hotkey: "F9".into(),
             mode: Mode::Hold,
@@ -120,6 +140,9 @@ impl Default for Config {
             gpu_id: String::new(),
             api: false,
             api_port: 19660,
+            api_lan: false,
+            api_key: String::new(),
+            mcp: false,
             words: Vec::new(),
         }
     }
@@ -177,8 +200,13 @@ impl Config {
         config_home().join("kwispr/live.toml")
     }
 
+    /// The effective configuration, without the key: it may end up in a report.
     pub fn print(&self) -> String {
-        toml::to_string(self).expect("the config serializes")
+        let mut shown = self.clone();
+        if !shown.api_key.is_empty() {
+            shown.api_key = "(hidden)".into();
+        }
+        toml::to_string(&shown).expect("the config serializes")
     }
 
     pub fn cleanup(&self) -> text_cleanup::Config {
@@ -241,6 +269,18 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
     change("refine", old.refine != new.refine, value(new.refine));
     change("api", old.api != new.api, value(new.api));
     change(
+        "api_port",
+        old.api_port != new.api_port,
+        value(i64::from(new.api_port)),
+    );
+    change("api_lan", old.api_lan != new.api_lan, value(new.api_lan));
+    change(
+        "api_key",
+        old.api_key != new.api_key,
+        value(new.api_key.as_str()),
+    );
+    change("mcp", old.mcp != new.mcp, value(new.mcp));
+    change(
         "compute",
         old.compute != new.compute,
         value(new.compute.as_str()),
@@ -273,8 +313,27 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let temporary = target.with_extension("toml.tmp");
-    std::fs::write(&temporary, document.to_string()).map_err(|e| e.to_string())?;
+    let written = if document.get("api_key").is_some() {
+        write_private(&temporary, &document.to_string())
+    } else {
+        std::fs::write(&temporary, document.to_string())
+    };
+    written.map_err(|e| e.to_string())?;
     std::fs::rename(&temporary, target).map_err(|e| e.to_string())
+}
+
+/// A file with the key in it is for this user only, from its first byte.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(text.as_bytes())
 }
 
 /// The words as an inline array, one to a line.
@@ -337,6 +396,19 @@ pub fn reset(path: &Path) -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_runtime_beside_the_program_comes_first() {
+        let prefix = std::env::temp_dir().join(format!("kwispr-prefix-{}", std::process::id()));
+        let program = prefix.join("bin/kwispr-live");
+        let library = prefix.join("lib/libonnxruntime.so");
+        let user = super::runtime_dir().join("lib/libonnxruntime.so");
+        assert_eq!(super::ort_library(&program), user);
+        std::fs::create_dir_all(prefix.join("lib")).unwrap();
+        std::fs::write(&library, b"").unwrap();
+        assert_eq!(super::ort_library(&program), library);
+        std::fs::remove_dir_all(prefix).unwrap();
+    }
+
     use super::*;
 
     fn temporary(name: &str) -> PathBuf {
@@ -419,6 +491,36 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_the_key_is_private_and_printing_hides_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let path = temporary("key");
+        std::fs::write(&path, "api = true\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let old = Config::load(&path).unwrap();
+        assert!(!old.api_lan && old.api_key.is_empty());
+        let new = Config {
+            api_lan: true,
+            api_key: "kw-secret".into(),
+            ..old.clone()
+        };
+        persist(&path, &old, &new).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(Config::load(&path).unwrap(), new);
+        assert!(!new.print().contains("kw-secret"), "{}", new.print());
+        // It stays private when something else is saved.
+        let later = Config {
+            fillers: false,
+            ..new.clone()
+        };
+        persist(&path, &new, &later).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn words_are_saved_and_old_files_still_load() {
         let path = temporary("words");
         let word = |written: &str, heard: &[&str]| OwnWord {
@@ -430,11 +532,16 @@ mod tests {
         let old = Config::load(&path).unwrap();
         assert!(old.english_terms && old.words.is_empty() && !old.refine);
         assert_eq!(old.compute, "");
-        assert_eq!((old.api, old.api_port), (false, 19660));
+        assert_eq!((old.api, old.api_port, old.mcp), (false, 19660, false));
+        // Who had the URL on keeps it; agents are asked about separately.
+        let had = Config::parse("api = true\napi_port = 80\n").unwrap();
+        assert_eq!((had.api, had.api_port, had.mcp), (true, 80, false));
         let new = Config {
             english_terms: false,
             refine: true,
             api: true,
+            api_port: 20000,
+            mcp: true,
             compute: "card|0000:01:00.0|ab|RTX".into(),
             words: vec![word("Vercel", &["версель", "весел"]), word("a \"b\"", &[])],
             ..old.clone()

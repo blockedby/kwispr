@@ -163,7 +163,7 @@ jobs:
             fi
           }
           select_job rust rust-local-stt .cargo rust-toolchain rust-toolchain.toml
-          select_job realtime realtime kwispr-models.py .cargo
+          select_job realtime realtime kwispr-models.py .cargo VERSION
           select_job kde kde-whisper README.md docs/kde-whisper.md 'kwispr*.py' kwispr.sh kwispr_meetings sounds
       - name: actionlint
         run: docker run --rm -v "$PWD":/repo:ro -w /repo docker.io/rhysd/actionlint:1.7.7 -color

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.request
 from pathlib import Path
 
@@ -46,6 +47,24 @@ EXECUTABLES = [
     '/usr/lib/kwispr/start-local-stt', '/usr/lib/kwispr/local-stt/kwispr-local-stt',
     '/usr/share/kwispr/runtime/kwispr.sh', '/usr/share/kwispr/runtime/kwispr-models.py',
 ]
+# Live dictation is in the Arch package only (see docs/releases.md).
+LIVE = Path('/usr/lib/kwispr/live')
+LIVE_FILES = [
+    '/usr/bin/kwispr-live',
+    f'{LIVE}/bin/kwispr-live',
+    f'{LIVE}/bin/kwispr-engine',
+    f'{LIVE}/lib/libonnxruntime.so',
+    f'{LIVE}/lib/engine/libtranscribe.so.0.6',
+    f'{LIVE}/lib/engine/libggml-vulkan.so',
+    '/usr/share/applications/org.kwispr.Live.desktop',
+    '/usr/share/icons/hicolor/scalable/apps/kwispr-live.svg',
+    '/usr/share/licenses/kwispr/live/OFL-golos-text.txt',
+    '/usr/share/licenses/kwispr/live/NOTICE-common-words.txt',
+    '/usr/share/licenses/kwispr/live/onnxruntime.LICENSE',
+    '/usr/share/licenses/kwispr/live/onnxruntime.ThirdPartyNotices.txt',
+    '/usr/share/licenses/kwispr/live/transcribe-cpp.LICENSE',
+    '/usr/share/licenses/kwispr/live/ggml.LICENSE',
+]
 # Runtime commands kwispr.sh and the helpers expect from package dependencies.
 COMMANDS = ['bash', 'python3', 'ffmpeg', 'curl', 'jq', 'wl-copy', 'notify-send', 'pactl', 'paplay']
 
@@ -68,8 +87,9 @@ def as_tester(command, home, **kwargs):
                           text=True, capture_output=True, **kwargs)
 
 
-def unresolved_libraries(path):
-    result = subprocess.run(['ldd', path], text=True, capture_output=True)
+def unresolved_libraries(path, library_path=None):
+    env = {**os.environ, 'LD_LIBRARY_PATH': library_path} if library_path else None
+    result = subprocess.run(['ldd', path], text=True, capture_output=True, env=env)
     if result.returncode != 0:
         return [result.stderr.strip() or 'ldd failed']
     return [line.strip() for line in result.stdout.splitlines() if 'not found' in line]
@@ -79,6 +99,40 @@ def free_port():
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         return probe.getsockname()[1]
+
+
+def check_live(home):
+    for path in LIVE_FILES:
+        check(Path(path).is_file(), f'{path} is installed')
+    for name in ('kwispr-live', 'kwispr-engine'):
+        check(os.access(LIVE / 'bin' / name, os.X_OK), f'{name} is executable')
+    check(Path('/usr/bin/kwispr-live').resolve() == LIVE / 'bin/kwispr-live', 'kwispr-live on PATH is the packaged one')
+
+    # The app starts the engine with exactly this library path.
+    engine_libraries = str(LIVE / 'lib/engine')
+    elves = [str(path) for path in LIVE.rglob('*') if path.is_file() and not path.is_symlink()]
+    for path in elves:
+        missing = unresolved_libraries(path, engine_libraries)
+        check(not missing, f'{path} resolves all libraries {missing or ""}')
+    for command in ('parec', 'pactl'):
+        check(subprocess.run(['sh', '-c', f'command -v {command}'], capture_output=True).returncode == 0,
+              f'runtime command {command} is available')
+
+    printed = as_tester(['kwispr-live', '--print-config'], home, timeout=60)
+    check(printed.returncode == 0, f'kwispr-live --print-config {printed.stderr.strip()}')
+    settings = tomllib.loads(printed.stdout)
+    check(settings['ort_library'] == str(LIVE / 'lib/libonnxruntime.so'), 'the packaged ONNX Runtime is used')
+    for key in ('model_directory', 'models_directory'):
+        check(Path(settings[key]).is_relative_to(home), f'{key} is in the user directory')
+    check(not list(home.rglob('*')), 'printing the configuration writes nothing')
+
+    devices = as_tester([str(LIVE / 'bin/kwispr-engine'), '--devices'], home,
+                        env={'LD_LIBRARY_PATH': engine_libraries}, timeout=60)
+    check(devices.returncode == 0 and devices.stdout.strip(),
+          f'kwispr-engine lists devices: {devices.stdout.strip()} {devices.stderr.strip()}')
+
+    entry = Path('/usr/share/applications/org.kwispr.Live.desktop').read_text()
+    check('Exec="/usr/bin/kwispr-live" --settings' in entry, 'live desktop entry starts the packaged app')
 
 
 def main():
@@ -113,6 +167,14 @@ def main():
     for location in ('/etc/systemd/user/default.target.wants', '/etc/xdg/autostart'):
         check(not list(Path(location).glob('*kwispr*')) if Path(location).exists() else True,
               f'nothing is enabled system-wide in {location}')
+
+    if method == 'pacman':
+        with tempfile.TemporaryDirectory(prefix='kwispr-live-home-') as temporary:
+            os.chown(temporary, pwd.getpwnam('tester').pw_uid, pwd.getpwnam('tester').pw_gid)
+            check_live(Path(temporary))
+    else:
+        check(not LIVE.exists() and not Path('/usr/bin/kwispr-live').exists(),
+              'live dictation is not in this package')
 
     with tempfile.TemporaryDirectory(prefix='kwispr-home-') as temporary:
         home = Path(temporary)

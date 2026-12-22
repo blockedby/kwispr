@@ -3,6 +3,8 @@
 mod app;
 mod audio;
 mod autostart;
+// The settings page that will call it is being built apart; drop the allow with it.
+mod clients;
 mod clipboard;
 mod compute;
 mod config;
@@ -14,6 +16,7 @@ mod http;
 mod instance;
 mod keys;
 mod keystate;
+mod lan;
 mod mcp;
 mod models;
 mod options;
@@ -29,6 +32,9 @@ mod theme;
 mod tray;
 mod wav;
 mod words;
+
+/// The version of the whole repository, which `build.rs` reads from its `VERSION` file.
+pub const VERSION: &str = env!("KWISPR_VERSION");
 
 use std::{io::Write as _, path::PathBuf, time::SystemTime};
 
@@ -92,8 +98,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 if rest.next().is_some() {
                     return Err(USAGE.into());
                 }
-                let path = path.unwrap_or_else(Config::default_path);
-                return mcp::run(std::path::absolute(path).map_err(|e| e.to_string())?);
+                return mcp::run();
             }
             "--print-config" => print = true,
             "--settings" => launch = app::Launch::Settings,
@@ -101,6 +106,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             "--full-speed" => full_speed = true,
             "--model" => model = Some(rest.next().ok_or(USAGE)?),
             "--wav" => files = Some(rest.by_ref().collect::<Vec<_>>()),
+            "--version" => {
+                println!("kwispr-live {VERSION}");
+                return Ok(());
+            }
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return Ok(());

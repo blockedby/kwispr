@@ -2,6 +2,7 @@
 //! sit below it. It shows `State`, which the app pushes into it, and reports
 //! every choice back as an event; it keeps no settings of its own.
 
+mod access;
 mod controls;
 mod dictionary;
 mod field;
@@ -32,6 +33,7 @@ use crate::{
     compute,
     config::{Config, Mode, PasteMethod, Profanity},
     devices::Device,
+    http::Refused,
     instance,
     keys::{Press, spec_of},
     models::Row,
@@ -113,6 +115,16 @@ pub struct State {
     pub runs_on: Option<device::Info>,
     /// Why other programs cannot connect although the switch is on.
     pub api_error: Option<String>,
+    /// Why AI agents cannot, although their switch is on.
+    pub mcp_error: Option<String>,
+    /// A typed port that could not be had.
+    pub port_refused: Option<Refused>,
+    /// A free port to offer when the chosen one is busy.
+    pub port_instead: Option<u16>,
+    /// The name of the model that answers requests from other programs.
+    pub answers: Option<String>,
+    /// Where other devices find the URL; empty unless the network is chosen.
+    pub lan_addresses: Vec<std::net::Ipv4Addr>,
     /// Why the live model is not on the chosen card.
     pub note: Option<String>,
 }
@@ -129,6 +141,7 @@ enum Menu {
 enum Sub {
     Models,
     Words,
+    Access,
 }
 
 struct Tween {
@@ -153,6 +166,13 @@ pub struct Settings {
     heard: Entity<Field>,
     probe: Entity<Field>,
     editor: Option<Editor>,
+    access_scroll: ScrollHandle,
+    /// The port of the local URL, as it is being typed.
+    port: Entity<Field>,
+    port_problem: Option<&'static str>,
+    clients: access::Clients,
+    /// The copy button pressed last.
+    copied: Option<SharedString>,
     /// The word whose removal waits for a yes.
     removing: Option<usize>,
     /// What dictation would do with the settings as chosen.
@@ -238,6 +258,11 @@ impl Settings {
                 cx.notify();
             }));
         }
+        let port = cx.new(|cx| Field::new("19660", cx).digits(5));
+        subscriptions.push(cx.observe(&port, |this, _, cx| {
+            this.port_problem = None;
+            cx.notify();
+        }));
         subscriptions.push(cx.observe(&probe, |_, _, cx| cx.notify()));
         let vocabulary = Vocabulary::new(&state.config);
         Self {
@@ -249,6 +274,11 @@ impl Settings {
             heard,
             probe,
             editor: None,
+            access_scroll: ScrollHandle::new(),
+            port,
+            port_problem: None,
+            clients: Default::default(),
+            copied: None,
             removing: None,
             vocabulary,
             dictated: None,
@@ -304,6 +334,10 @@ impl Settings {
         }
         if state.config.words != self.state.config.words {
             self.removing = None;
+        }
+        if state.config.api_port != self.state.config.api_port {
+            let port = state.config.api_port.to_string();
+            self.port.update(cx, |field, cx| field.set_text(&port, cx));
         }
         if !self.vocabulary.built_from(&state.config) {
             self.vocabulary = Vocabulary::new(&state.config);
@@ -405,12 +439,16 @@ impl Settings {
             "terms",
             "words-open",
             "autostart",
-            "api",
+            "access-open",
             "change-model",
         ];
         let focused = self.focus.iter().find(|(_, h)| h.is_focused(window));
         if self.page && self.sub == Sub::Words {
             self.scroll_words(focused.map(|(id, _)| id), window, cx);
+            return;
+        }
+        if self.page && self.sub == Sub::Access {
+            self.scroll_access(focused.map(|(id, _)| id), window, cx);
             return;
         }
         let Some((id, _)) = focused else { return };
@@ -446,11 +484,15 @@ impl Settings {
         if self.capturing {
             self.end_capture(None, cx);
         }
+        if page == Some(Sub::Access) {
+            self.reset_access(cx);
+        }
         // The control exists from the next frame on; its handle now.
         let id: SharedString = match (page, left) {
             (Some(_), _) => "back",
             (None, Sub::Models) => "change-model",
             (None, Sub::Words) => "words-open",
+            (None, Sub::Access) => "access-open",
         }
         .into();
         let handle = self.handle(&id, cx);
@@ -567,6 +609,12 @@ impl Settings {
                 }
                 cx.stop_propagation();
             }
+            "enter" if !commanding && !held.shift && self.port_focused(window, cx) => {
+                if !event.is_held {
+                    self.apply_port(cx);
+                }
+                cx.stop_propagation();
+            }
             "escape" => {
                 if self.editor.is_some() {
                     self.close_editor(window, cx);
@@ -574,6 +622,8 @@ impl Settings {
                     self.stop_removing(window, cx);
                 } else if self.deleting.is_some() {
                     self.stop_deleting(window, cx);
+                } else if self.clients.confirm.is_some() {
+                    self.keep_client(window, cx);
                 } else if self.page {
                     self.show_page(None, window, cx);
                 } else if !self.close_menu(window, cx) {
@@ -801,6 +851,7 @@ impl Render for Settings {
         let sub = (slide > 0.).then(|| match self.sub {
             Sub::Models => self.models_page(colors, cx),
             Sub::Words => self.words_page(colors, cx),
+            Sub::Access => self.access_page(colors, cx),
         });
         let at = |offset: f32| {
             div()

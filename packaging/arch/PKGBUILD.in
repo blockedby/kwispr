@@ -4,7 +4,9 @@
 pkgname=kwispr
 pkgver=@PKGVER@
 pkgrel=1
-pkgdesc='Voice dictation for Linux, Wayland and KDE with tray and local speech-to-text'
+# ONNX Runtime CPU library for kwispr-live; the same pin as realtime/scripts/setup-dev.sh.
+_ort=onnxruntime-linux-x64-1.32.0
+pkgdesc='Voice dictation for Linux, Wayland and KDE with tray, live dictation and local speech-to-text'
 arch=('x86_64')
 url='https://github.com/blockedby/kwispr'
 license=('MIT')
@@ -12,24 +14,29 @@ depends=(
   bash python ffmpeg curl jq wl-clipboard libnotify libpulse
   gcc-libs glibc
   qt6-base kcoreaddons kdbusaddons kglobalaccel kstatusnotifieritem
-  vulkan-icd-loader
+  vulkan-icd-loader wayland libxkbcommon
 )
 makedepends=(
   cmake ninja extra-cmake-modules qt6-tools
   rust clang pkgconf vulkan-headers shaderc spirv-headers git
+  wayland libxkbcommon fontconfig freetype2 openssl zstd
 )
 optdepends=(
   'pipewire-pulse: PulseAudio-compatible recording on PipeWire desktops'
-  'ydotool: auto-paste into the focused window'
-  'vulkan-driver: GPU acceleration for the local STT runtime'
+  'ydotool: auto-paste into the focused window; kwispr-live cannot paste without it'
+  'kwin: kwispr-live (live dictation) needs KDE Plasma 6.4 or newer on Wayland'
+  'vulkan-driver: GPU acceleration for local speech-to-text and the kwispr-live overlay'
 )
 options=('!lto' '!debug')
-source=("@SOURCE_NAME@")
-sha256sums=('@SOURCE_SHA256@')
+source=("@SOURCE_NAME@"
+  "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/$_ort.tgz")
+sha256sums=('@SOURCE_SHA256@'
+  'bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503')
 
 prepare() {
   cd "kwispr-@SOURCE_VERSION@"
   cargo fetch --locked --manifest-path rust-local-stt/Cargo.toml
+  cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path realtime/Cargo.toml
 }
 
 build() {
@@ -37,9 +44,11 @@ build() {
   # Keep source-to-build relative paths stable when the archive version changes.
   # ccache normalizes /work paths relative to the compiler's working directory.
   bash packaging/common/build.sh build . "$PWD/build"
+  bash packaging/arch/live.sh build . "$PWD/build"
 }
 
 package() {
   cd "kwispr-@SOURCE_VERSION@"
   bash packaging/common/build.sh install . "$PWD/build" "$pkgdir" '@SOURCE_VERSION@' pacman
+  bash packaging/arch/live.sh install . "$PWD/build" "$pkgdir" "$srcdir/$_ort"
 }

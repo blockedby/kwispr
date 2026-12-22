@@ -1,5 +1,5 @@
 //! `kwispr-live mcp`: a Model Context Protocol server on stdin and stdout for AI agents, a
-//! thin client of the app's HTTP API. It opens no window, loads no model and logs nothing;
+//! thin client of the app, which it asks over a private socket. It opens no window, loads no model and logs nothing;
 //! stdout carries protocol messages only.
 //!
 //! Both eras of the protocol are served: revisions with the `initialize` handshake and
@@ -12,7 +12,6 @@ mod tools;
 use std::{
     collections::HashMap,
     io::{self, BufRead, Write},
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -77,7 +76,7 @@ fn response(id: &Value, result: Result<Value, Failure>) -> Value {
 }
 
 fn server_info() -> Value {
-    json!({"name": "kwispr-live", "title": "Kwispr Live", "version": env!("CARGO_PKG_VERSION")})
+    json!({"name": "kwispr-live", "title": "Kwispr Live", "version": crate::VERSION})
 }
 
 /// What every result of the modern revision carries.
@@ -89,11 +88,11 @@ fn finish(mut result: Value, modern: bool) -> Value {
     result
 }
 
-pub fn run(config: PathBuf) -> Result<(), String> {
+pub fn run() -> Result<(), String> {
     serve(
         io::stdin().lock(),
         Box::new(io::stdout()),
-        Setup::new(config),
+        Setup::new(crate::http::socket_path()),
     )
     .map_err(|e| e.to_string())
 }
