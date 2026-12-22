@@ -8,6 +8,7 @@ XDG_CONFIG_HOME_VALUE="${XDG_CONFIG_HOME:-$HOME/.config}"
 XDG_DATA_HOME_VALUE="${XDG_DATA_HOME:-$HOME/.local/share}"
 
 WITH_LOCAL_STT=""
+WITH_LIVE=""
 TRAY_AUTOSTART=""
 LOCAL_STT_AUTOSTART=""
 LOCAL_STT_HOST_OPTION=""
@@ -37,6 +38,9 @@ Options:
   --prefix PATH              Install prefix (default: ~/.local)
   --with-local-stt           Install the built offline STT runtime
   --without-local-stt        Install cloud/tray components only
+  --with-live                Install Kwispr Live, live dictation (long build)
+  --without-live             Do not install or update Kwispr Live
+                             (default: install it on x86_64 with KDE Plasma 6.4+ on Wayland)
   --autostart                Start the KDE tray now when possible and at login
   --no-autostart             Do not start the tray at login
   --local-stt-autostart      Enable and start local STT at login
@@ -69,11 +73,14 @@ Artifact overrides for packaging/tests:
 EOF
 }
 
+ORIGINAL_ARGS=("$@")
 while (($#)); do
   case "$1" in
     --prefix) [[ $# -ge 2 ]] || { echo "--prefix needs a path" >&2; exit 2; }; PREFIX="$2"; shift 2 ;;
     --with-local-stt) WITH_LOCAL_STT=1; shift ;;
     --without-local-stt) WITH_LOCAL_STT=0; shift ;;
+    --with-live) WITH_LIVE=1; shift ;;
+    --without-live) WITH_LIVE=0; shift ;;
     --autostart) TRAY_AUTOSTART=1; shift ;;
     --no-autostart) TRAY_AUTOSTART=0; shift ;;
     --local-stt-autostart) LOCAL_STT_AUTOSTART=1; WITH_LOCAL_STT=1; shift ;;
@@ -127,6 +134,15 @@ SYSTEMD_USER_DIR="$XDG_CONFIG_HOME_VALUE/systemd/user"
 MODEL_DIR="$XDG_DATA_HOME_VALUE/kwispr/models"
 LEGACY_CONFIG="${KWISPR_LEGACY_CONFIG:-$ROOT_DIR/.env}"
 KDE_HOST_BUILD_DIR="$ROOT_DIR/kde-whisper/build-host"
+# With the default prefix this is where realtime/scripts/setup-dev.sh installs.
+# The app keeps models and the cuda component in ~/.local/share/kwispr-live.
+LIVE_DIR="$PREFIX/share/kwispr-live"
+LIVE_DESKTOP="$APPLICATIONS_DIR/org.kwispr.Live.desktop"
+LIVE_AUTOSTART="$AUTOSTART_DIR/org.kwispr.Live.desktop"
+LIVE_PLANNED=0
+LIVE_WORK=""
+LIVE_SKIP_REASON=""
+LIVE_RESULT=skipped
 
 USE_GUM=0
 if [[ "$PLAIN" == 0 && "$ASSUME_YES" == 0 && -t 0 && -t 1 ]] && command -v gum >/dev/null 2>&1; then
@@ -299,6 +315,7 @@ installer_exit() {
     status=1
   fi
   [[ -z "$ARCH_STATE_DIR" ]] || rm -rf "$ARCH_STATE_DIR"
+  [[ -z "${LIVE_WORK:-}" ]] || rm -rf "${LIVE_WORK:?}"
   exit "$status"
 }
 
@@ -359,6 +376,13 @@ prepare_native_arch_packages() {
 
   command -v "$PACMAN_BIN" >/dev/null 2>&1 || return 0
 
+  if [[ "${1:-}" == live ]]; then
+    runtime_packages=(wayland libxkbcommon fontconfig freetype2 vulkan-icd-loader)
+    build_packages=()
+    if [[ "$BUILD_BACKEND" == host ]]; then
+      build_packages=(base-devel rust clang cmake pkgconf git vulkan-headers shaderc spirv-headers openssl zstd)
+    fi
+  else
   runtime_packages=(ffmpeg curl jq python wl-clipboard libnotify qt6-base kcoreaddons kdbusaddons kglobalaccel kstatusnotifieritem)
   command -v pactl >/dev/null 2>&1 || runtime_packages+=(pipewire-pulse)
   if [[ "$WITH_LOCAL_STT" == 1 ]]; then
@@ -370,6 +394,7 @@ prepare_native_arch_packages() {
     if [[ "$WITH_LOCAL_STT" == 1 ]]; then
       build_packages+=(rust clang pkgconf vulkan-headers shaderc spirv-headers ccache)
     fi
+  fi
   fi
 
   mapfile -t missing_runtime_packages < <(arch_missing_packages "${runtime_packages[@]}")
@@ -835,6 +860,147 @@ start_tray_in_graphical_session() {
   fi
 }
 
+# --- Kwispr Live ---------------------------------------------------------
+
+kwin_has_live_protocols() {
+  local version
+  command -v kwin_wayland >/dev/null 2>&1 || return 1
+  version="$(timeout 20 kwin_wayland --version 2>/dev/null)" || return 1
+  [[ "$version" =~ ([0-9]+)\.([0-9]+) ]] || return 1
+  ((BASH_REMATCH[1] > 6 || (BASH_REMATCH[1] == 6 && BASH_REMATCH[2] >= 4)))
+}
+
+# Decides from what is installed, since an update may run without a session.
+plan_live() {
+  local sessions="${KWISPR_LIVE_SESSIONS_DIR:-/usr/share/wayland-sessions}"
+  if [[ "$WITH_LIVE" == 0 ]]; then
+    LIVE_SKIP_REASON="--without-live"
+  elif [[ "$(uname -m)" != x86_64 ]]; then
+    LIVE_SKIP_REASON="it needs an x86_64 computer"
+  elif [[ "$WITH_LIVE" == 1 ]]; then
+    LIVE_PLANNED=1
+  elif ! kwin_has_live_protocols; then
+    LIVE_SKIP_REASON="it needs KDE Plasma with KWin 6.4 or newer"
+  elif [[ -x "$LIVE_DIR/bin/kwispr-live" ]]; then
+    LIVE_PLANNED=1  # keep an installed copy current
+  elif [[ "${XDG_SESSION_TYPE:-}" == x11 ]]; then
+    LIVE_SKIP_REASON="it needs a Wayland session, and this one is X11"
+  elif [[ -n "${XDG_CURRENT_DESKTOP:-}" && "${XDG_CURRENT_DESKTOP:-}" != *KDE* ]]; then
+    LIVE_SKIP_REASON="it needs KDE Plasma, and this desktop is $XDG_CURRENT_DESKTOP"
+  elif ! compgen -G "$sessions/plasma*.desktop" >/dev/null; then
+    LIVE_SKIP_REASON="no Plasma Wayland session is installed"
+  else
+    LIVE_PLANNED=1
+  fi
+}
+
+# install.json "live": what `kwispr update` maintains. Kwispr Live reads it.
+record_live() { # STATUS(installed|failed|skipped)
+  [[ "${KWISPR_INSTALL_SKIP_METADATA:-0}" != 1 && -f "$INSTALL_METADATA" ]] || return 0
+  python3 - "$INSTALL_METADATA" "$1" "$LIVE_DIR" "$ROOT_DIR/VERSION" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+path, status, directory, version_file = Path(sys.argv[1]), *sys.argv[2:]
+data = json.loads(path.read_text(encoding="utf-8"))
+old = data.get("live") or {}
+live = {"status": status, "covered": status != "skipped", "path": directory}
+if status == "installed":
+    live["version"] = Path(version_file).read_text(encoding="utf-8").strip()
+elif old.get("version") and os.access(Path(directory, "bin/kwispr-live"), os.X_OK):
+    live["version"] = old["version"]
+data["live"] = live
+temporary = path.with_name(path.name + ".tmp")
+temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+temporary.chmod(0o644)
+os.replace(temporary, path)
+PY
+}
+
+# Runs in a subshell of its own, so that no failure here undoes the rest.
+build_and_place_live() {
+  local release onnx
+  ARCH_STATE_DIR=""
+  ARCH_BUILD_REFERENCE=""
+  ARCH_BUILD_PACKAGE_FILE=""
+  ARCH_BUILD_CLEANUP_PENDING=0
+  ARCH_RUNTIME_PLAN_FILE=""
+  LIVE_WORK="$(mktemp -d)"
+  trap installer_exit EXIT
+  # shellcheck source=realtime/scripts/live-lib.sh
+  source "$ROOT_DIR/realtime/scripts/live-lib.sh"
+  [[ "$BUILD_BACKEND" == existing ]] || prepare_native_arch_packages live
+  # Before the long build, so that a network problem shows at once.
+  if [[ -n "${KWISPR_LIVE_ONNXRUNTIME_DIR:-}" ]]; then
+    onnx="$KWISPR_LIVE_ONNXRUNTIME_DIR/libonnxruntime.so.1.32.0"
+  else
+    info "Downloading ONNX Runtime"
+    live_fetch_onnxruntime "$LIVE_WORK"
+    onnx="$LIVE_WORK/libonnxruntime.so.1.32.0"
+  fi
+  release="$(live_release_dir "$BUILD_BACKEND")"
+  if [[ "$BUILD_BACKEND" != existing ]]; then
+    info "Building Kwispr Live. This takes a while: 15 minutes or more the first time on 4 cores."
+    live_build "$ROOT_DIR" "$BUILD_BACKEND"
+  fi
+  live_place "$ROOT_DIR" "$release" "$onnx" "${LIVE_DIR:?}" "$PREFIX/share"
+}
+
+install_live() {
+  local status running=0 retry
+  if [[ "$LIVE_PLANNED" != 1 ]]; then
+    info "Kwispr Live skipped: $LIVE_SKIP_REASON (./install.sh --with-live installs it)"
+    record_live skipped || warn "Could not update $INSTALL_METADATA"
+    return 0
+  fi
+  # shellcheck source=realtime/scripts/live-lib.sh
+  source "$ROOT_DIR/realtime/scripts/live-lib.sh"
+  if live_running "$LIVE_DIR"; then running=1; fi
+  info "Installing Kwispr Live into $LIVE_DIR"
+  set +e
+  (set -e; build_and_place_live)
+  status=$?
+  set -e
+  if [[ "$status" == 0 ]]; then
+    LIVE_RESULT=installed
+    ok "Kwispr Live installed; start \"Kwispr Live\" from the menu"
+    if [[ "$running" == 1 ]]; then
+      warn "Kwispr Live is running and was left alone: quit and start it again to use the new version"
+    fi
+    if ! command -v ydotool >/dev/null 2>&1; then
+      warn "ydotool is missing: Kwispr Live needs it (with ydotoold) to paste automatically; run ./setup.sh or install ydotool"
+    fi
+  else
+    LIVE_RESULT=failed
+    printf -v retry '%q ' ./install.sh "${ORIGINAL_ARGS[@]}"
+    warn "Kwispr Live was NOT installed (the error is above). The rest of Kwispr is installed."
+    [[ ! -x "$LIVE_DIR/bin/kwispr-live" ]] || warn "The previous copy of Kwispr Live is still in $LIVE_DIR"
+    warn "The next update tries again. To retry now, unpack kwispr-$(cat "$ROOT_DIR/VERSION").tar.gz from https://github.com/blockedby/kwispr/releases and run: $retry"
+    if [[ "$ASSUME_YES" == 1 ]] && command -v notify-send >/dev/null 2>&1; then
+      notify-send -a kwispr "Kwispr Live was not installed" "The rest of Kwispr is installed. The next update tries again." >/dev/null 2>&1 || true
+    fi
+  fi
+  record_live "$LIVE_RESULT" || warn "Could not update $INSTALL_METADATA"
+}
+
+# Removes the programs; models, the cuda component and settings stay.
+uninstall_live() {
+  local live="${LIVE_DIR:?}"
+  if [[ -f "$LIVE_DESKTOP" ]] && grep -qF -- "$live/bin/kwispr-live" "$LIVE_DESKTOP"; then
+    rm -f "$LIVE_DESKTOP" "$ICON_DIR/kwispr-live.svg"
+  fi
+  if [[ -f "$LIVE_AUTOSTART" ]] && grep -qF -- "$live/bin/kwispr-live" "$LIVE_AUTOSTART"; then
+    rm -f "$LIVE_AUTOSTART"
+  fi
+  [[ -d "$live" ]] || return 0
+  rm -rf "${LIVE_DIR:?}/bin" "${LIVE_DIR:?}/lib" "${LIVE_DIR:?}/previous"
+  rm -f "$live/OFL-golos-text.txt" "$live/NOTICE-common-words.txt"
+  rmdir "$live/model" "$live" 2>/dev/null || true
+  ok "Kwispr Live programs removed (quit it if it is still running); its models and settings were preserved"
+}
+
 # Record what `kwispr update` needs to reproduce this source install from a
 # verified release tarball. Packages write their own /usr/share/kwispr/install.json.
 write_install_metadata() {
@@ -843,6 +1009,7 @@ write_install_metadata() {
   KWISPR_INSTALL_VERSION_FILE="$ROOT_DIR/VERSION" \
   KWISPR_INSTALL_PREFIX_VALUE="$PREFIX" \
   KWISPR_INSTALL_WITH_LOCAL_STT="$WITH_LOCAL_STT" \
+  KWISPR_INSTALL_WITH_LIVE="$WITH_LIVE" \
   KWISPR_INSTALL_LOCAL_STT_AUTOSTART="$LOCAL_STT_AUTOSTART" \
   KWISPR_INSTALL_TRAY_AUTOSTART="$TRAY_AUTOSTART" \
   KWISPR_INSTALL_BUILD_BACKEND="$BUILD_BACKEND" \
@@ -862,6 +1029,13 @@ except OSError:
     version = ""
 if re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
     data["version"] = version
+path = Path(env["KWISPR_INSTALL_METADATA_PATH"])
+try:
+    live = json.loads(path.read_text(encoding="utf-8")).get("live")
+except (OSError, ValueError, AttributeError):
+    live = None
+if live:
+    data["live"] = live
 data["options"] = {
     "with_local_stt": env["KWISPR_INSTALL_WITH_LOCAL_STT"] == "1",
     "local_stt_autostart": env["KWISPR_INSTALL_LOCAL_STT_AUTOSTART"] == "1",
@@ -870,7 +1044,9 @@ data["options"] = {
     "keep_build_deps": env["KWISPR_INSTALL_KEEP_BUILD_DEPS"] == "1",
     "systemd_actions": env["KWISPR_INSTALL_SYSTEMD_ACTIONS"] == "1",
 }
-path = Path(env["KWISPR_INSTALL_METADATA_PATH"])
+# Only an explicit choice is recorded; without one every update decides again.
+if env["KWISPR_INSTALL_WITH_LIVE"]:
+    data["options"]["with_live"] = env["KWISPR_INSTALL_WITH_LIVE"] == "1"
 path.parent.mkdir(parents=True, exist_ok=True)
 temporary = path.with_name(path.name + ".tmp")
 temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -882,6 +1058,7 @@ PY
 uninstall_kwispr() {
   banner
   stop_tray_processes
+  uninstall_live
   info "Removing application files from $PREFIX"
   if [[ -f "$SYSTEMD_USER_DIR/kwispr-local-stt.service" ]]; then
     systemctl_user disable --now kwispr-local-stt.service >/dev/null 2>&1 || true
@@ -990,7 +1167,11 @@ write_wrappers
 write_desktop_file "$APPLICATIONS_DIR/org.kwispr.KdeWhisper.desktop"
 
 if [[ "$TRAY_AUTOSTART" == 1 ]]; then
-  write_desktop_file "$AUTOSTART_DIR/org.kwispr.KdeWhisper.desktop"
+  # An entry that already starts this tray is left as the user has it.
+  if ! grep -qxF -- "$(grep -m1 '^Exec=' "$APPLICATIONS_DIR/org.kwispr.KdeWhisper.desktop")" \
+      "$AUTOSTART_DIR/org.kwispr.KdeWhisper.desktop" 2>/dev/null; then
+    write_desktop_file "$AUTOSTART_DIR/org.kwispr.KdeWhisper.desktop"
+  fi
   ok "Kwispr tray added to graphical-session autostart"
 else
   rm -f "$AUTOSTART_DIR/org.kwispr.KdeWhisper.desktop"
@@ -1060,6 +1241,8 @@ else
 fi
 [[ "$DEFER_RESTART" == 1 ]] || start_tray_in_graphical_session
 ok "Kwispr installed successfully"
+plan_live
+install_live
 
 printf '\n'
 style '1;35' 'Installation summary'
@@ -1067,6 +1250,7 @@ printf '  %-18s %s\n' 'Command' "$BIN_DIR/kwispr"
 printf '  %-18s %s\n' 'Settings' "$BIN_DIR/kwispr settings"
 printf '  %-18s %s\n' 'Configuration' "$CONFIG_FILE"
 printf '  %-18s %s\n' 'Models' "$MODEL_DIR"
+printf '  %-18s %s\n' 'Kwispr Live' "$([[ $LIVE_RESULT == failed ]] && echo 'NOT installed, see above' || echo "$LIVE_RESULT")"
 printf '\nBind your KDE shortcut to:\n  %s toggle\n\n' "$BIN_DIR/kwispr"
 
 if [[ -z "$OPEN_SETTINGS" ]]; then

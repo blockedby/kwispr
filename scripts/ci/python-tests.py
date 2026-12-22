@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 NAMED = {
     'shell': ['tests/test_kwispr_sh_contract.py', 'tests/test_setup_contract.py'],
-    'installer': ['tests/test_install_contract.py', 'tests/test_arch_build_backend_contract.py'],
+    'installer': ['tests/test_install_contract.py', 'tests/test_install_live_contract.py',
+                  'tests/test_arch_build_backend_contract.py'],
     'meetings': sorted(str(p.relative_to(ROOT)) for p in ROOT.glob('tests/test_meeting_*.py')),
 }
 

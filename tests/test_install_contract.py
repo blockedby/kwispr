@@ -82,6 +82,8 @@ class InstallerContractTest(unittest.TestCase):
                 "KWISPR_KDE_BINARY": str(self.fake_kde),
                 "KWISPR_LEGACY_CONFIG": str(self.legacy_config),
                 "KWISPR_INSTALL_NO_SYSTEMD": "1",
+                # No Plasma session: Kwispr Live has tests of its own.
+                "KWISPR_LIVE_SESSIONS_DIR": str(self.root / "no-sessions"),
             }
         )
         return env
