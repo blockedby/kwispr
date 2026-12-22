@@ -137,6 +137,11 @@ crash stays out of the app. When something is missing, CUDA fails to start, or i
 middle of a dictation, the processor takes over (hearing that dictation from its start) and the
 window says why. Choosing «Процессор» and then the card tries again.
 
+The point is a free processor, not speed. The engine makes CUDA sleep while the card works
+(by default it spins on a core). CPU time per minute of speech on a loaded Ryzen 7 7700 with an
+RTX 3080 Ti, 130 s of speech at real pace: 12–14 s on the processor (4 threads), 7 s with the
+card (16–17 s without the blocking wait). The engine holds about 1.4 GB of the card's memory.
+
 ## Second pass
 
 «Уточнять текст после отпускания» (off by default) shows the live GigaAM-v4 text while the key
