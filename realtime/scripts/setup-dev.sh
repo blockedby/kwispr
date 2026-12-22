@@ -64,5 +64,7 @@ mkdir -p "$share/applications"
 printf '%s\n' "${entry//@BIN@/"$dest/bin/kwispr-live"}" >"$share/applications/org.kwispr.Live.desktop"
 # The menu notices by itself; this only makes it immediate.
 if command -v kbuildsycoca6 >/dev/null; then kbuildsycoca6 >/dev/null 2>&1 || true; fi
+# A running panel may remember that there was no such icon.
+dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 2>/dev/null || true
 
 echo "installed; start \"Kwispr Live\" from the menu or run $dest/bin/kwispr-live"

@@ -301,6 +301,10 @@ impl Dictation {
 
     /// Writes what differs from `before`; the choice holds either way.
     fn save(&mut self, before: &Config) {
+        // Nothing to write says nothing about the file: keep its error.
+        if *before == self.options.wanted {
+            return;
+        }
         match config::persist(&self.path, before, &self.options.wanted) {
             Ok(()) => {
                 self.save_error = None;
@@ -676,6 +680,8 @@ impl Dictation {
             Event::CaptureStarted => {
                 if self.machine.is_idle() {
                     self.capturing = true;
+                    // Its release will not be reported.
+                    self.key_down = false;
                     if self.hotkey_registered {
                         self.hotkey_error = None;
                     }
