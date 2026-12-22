@@ -25,6 +25,7 @@ use crate::{
         store::{Presence, Store},
     },
     recognizer::{Loader, release_memory},
+    remote,
     words::Vocabulary,
 };
 
@@ -60,6 +61,8 @@ pub enum Error {
     /// The model did not load.
     Load(String),
     Recognition,
+    /// The API did not give a text.
+    Api(String),
 }
 
 impl std::fmt::Display for Error {
@@ -75,6 +78,7 @@ impl std::fmt::Display for Error {
             Self::Language(model) => write!(f, "model {model:?} does not recognize this language"),
             Self::Load(why) => write!(f, "the model did not load: {why}"),
             Self::Recognition => write!(f, "recognition failed"),
+            Self::Api(why) => write!(f, "the API failed: {why}"),
         }
     }
 }
@@ -197,9 +201,26 @@ impl Service {
         models
     }
 
+    /// The ids a request may name, the default one first. The API is among them while it
+    /// is the user's choice.
+    pub fn ids(&self) -> Vec<String> {
+        let api = self
+            .settings()
+            .0
+            .remote
+            .enabled
+            .then(|| remote::ID.to_owned());
+        api.into_iter()
+            .chain(self.models().into_iter().map(|m| m.id))
+            .collect()
+    }
+
     /// The name of the model that answers a request now.
     pub fn answers(&self) -> Option<String> {
         let (config, store) = self.settings();
+        if config.remote.enabled {
+            return Some("через API".into());
+        }
         let id = self.default_id(&config, &store)?;
         self.shared.catalog.get(&id).map(|m| m.name.clone())
     }
@@ -237,6 +258,14 @@ impl Place {
             Some(name) if ANY.contains(&name) => None,
             Some(name) => Some(name),
         };
+        // The API hears a recording only if the user chose it, or the request names it.
+        let api = match id {
+            None => config.remote.enabled,
+            Some(id) => id == remote::ID && config.remote.configured(),
+        };
+        if api {
+            return through_api(&config, request);
+        }
         let model = match id {
             Some(id) => {
                 let model = catalog
@@ -285,6 +314,29 @@ impl Place {
             model: model.id.clone(),
         })
     }
+}
+
+/// On the caller's own thread: a slow server holds up no local recognition.
+fn through_api(config: &Config, request: Request) -> Result<Transcription, Error> {
+    let mut settings = config.remote.clone();
+    if let Some(language) = request.language.filter(|l| !l.is_empty()) {
+        settings.language = language;
+    }
+    let started = Instant::now();
+    let raw = settings
+        .transcribe(&request.samples, None, &AtomicBool::new(false))
+        .map_err(|e| {
+            log::warn!("request through the API: {e}");
+            Error::Api(e.to_string())
+        })?;
+    log::info!(
+        "request: {} ms through the API",
+        started.elapsed().as_millis()
+    );
+    Ok(Transcription {
+        text: Vocabulary::new(config).apply(&raw).trim().to_owned(),
+        model: remote::ID.into(),
+    })
 }
 
 type Held = Option<(Spec, Box<dyn StreamingSession>)>;

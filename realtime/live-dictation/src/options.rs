@@ -2,6 +2,7 @@
 
 use crate::{
     config::{Config, Mode, PasteMethod, Profanity},
+    remote::Remote,
     words::OwnWord,
 };
 
@@ -29,6 +30,8 @@ pub enum Change {
     Compute(String),
     /// The whole list of the user's words.
     Words(Vec<OwnWord>),
+    /// The settings of the API.
+    Remote(Box<Remote>),
     /// The model that has just been loaded.
     Model(String),
 }
@@ -51,6 +54,7 @@ impl Change {
             Self::Mcp(value) => config.mcp = value,
             Self::Compute(value) => config.compute = value,
             Self::Words(value) => config.words = value,
+            Self::Remote(value) => config.remote = *value,
             Self::Model(value) => config.model = value,
         }
     }

@@ -432,7 +432,12 @@ impl Settings {
             .child(div().w(px(96.)).child(self.port.clone()))
             .child(apply)
             .children(free);
+        let remote = &self.state.config.remote;
         let answers = match &self.state.answers {
+            Some(_) if remote.enabled => format!(
+                "Сейчас запросы распознаются через API: записи уходят на {}.",
+                crate::remote::target(&remote.url).map_or_else(|_| remote.url.clone(), |t| t.host)
+            ),
             Some(model) => format!("Сейчас на запросы отвечает модель {model}."),
             None => "Модель не установлена: скачайте её на странице «Модели».".into(),
         };

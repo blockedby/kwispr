@@ -15,6 +15,7 @@ use gpui::{
 use super::is_dark;
 use crate::theme::{self, faded};
 
+const DOT: char = '•';
 /// Longer than any phrase worth checking, short enough to lay out at once.
 const LIMIT: usize = 500;
 
@@ -34,6 +35,9 @@ pub(super) struct Field {
     selecting: bool,
     /// Takes digits only, this many at most.
     digits: Option<usize>,
+    limit: usize,
+    /// Drawn as dots, and not copied out.
+    pub(super) hidden: bool,
 }
 
 impl Field {
@@ -50,12 +54,33 @@ impl Field {
             scroll: px(0.),
             selecting: false,
             digits: None,
+            limit: LIMIT,
+            hidden: false,
         }
     }
 
     pub(super) fn digits(mut self, limit: usize) -> Self {
         self.digits = Some(limit);
         self
+    }
+
+    pub(super) fn long(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    pub(super) fn secret(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
+
+    /// Where byte `at` of the content is in the text that is drawn.
+    fn drawn(&self, at: usize) -> usize {
+        if self.hidden {
+            self.content[..at].chars().count() * DOT.len_utf8()
+        } else {
+            at
+        }
     }
 
     pub(super) fn text(&self) -> &str {
@@ -149,7 +174,7 @@ impl Field {
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        if !self.selected.is_empty() && !self.hidden {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected.clone()].to_owned(),
             ));
@@ -216,8 +241,14 @@ impl Field {
         if self.content.is_empty() {
             return 0;
         }
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll)
-            .min(self.content.len())
+        let at = line.closest_index_for_x(position.x - bounds.left() + self.scroll);
+        if !self.hidden {
+            return at.min(self.content.len());
+        }
+        self.content
+            .char_indices()
+            .nth(at / DOT.len_utf8())
+            .map_or(self.content.len(), |(i, _)| i)
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -249,7 +280,7 @@ impl Field {
             .map(|r| self.range_from_utf16(&r))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
-        let room = LIMIT.saturating_sub(
+        let room = self.limit.saturating_sub(
             self.content.chars().count() - self.content[range.clone()].chars().count(),
         );
         let text: String = text
@@ -270,6 +301,9 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.hidden {
+            return None;
+        }
         let range = self.range_from_utf16(&range);
         actual.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_owned())
@@ -375,7 +409,7 @@ impl EntityInputHandler for Field {
     ) -> Option<Bounds<Pixels>> {
         let line = self.line.as_ref()?;
         let range = self.range_from_utf16(&range);
-        let x = |at: usize| bounds.left() + line.x_for_index(at) - self.scroll;
+        let x = |at: usize| bounds.left() + line.x_for_index(self.drawn(at)) - self.scroll;
         Some(Bounds::from_corners(
             point(x(range.start), bounds.top()),
             point(x(range.end), bounds.bottom()),
@@ -447,6 +481,9 @@ impl Element for Line {
         let style = window.text_style();
         let (text, color): (SharedString, _) = if field.content.is_empty() {
             (field.placeholder.clone(), faded(colors.muted, 0.75).into())
+        } else if field.hidden {
+            let dots: String = field.content.chars().map(|_| DOT).collect();
+            (dots.into(), style.color)
         } else {
             (field.content.clone().into(), style.color)
         };
@@ -458,7 +495,7 @@ impl Element for Line {
             underline: None,
             strikethrough: None,
         };
-        let runs: Vec<TextRun> = match &field.marked {
+        let runs: Vec<TextRun> = match field.marked.as_ref().filter(|_| !field.hidden) {
             Some(marked) => [
                 (marked.start, false),
                 (marked.len(), true),
@@ -486,7 +523,7 @@ impl Element for Line {
             if field.content.is_empty() {
                 px(0.)
             } else {
-                line.x_for_index(at)
+                line.x_for_index(field.drawn(at))
             }
         };
         let room = bounds.size.width - px(2.);

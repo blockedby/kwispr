@@ -486,6 +486,7 @@ fn refused(error_: &service::Error) -> Response {
         Language(_) => (400, "unsupported_language"),
         Load(_) => (503, "model_not_loaded"),
         Recognition => (500, "recognition_failed"),
+        Api(_) => (502, "api_failed"),
     };
     error(status, code, error_)
 }
@@ -685,9 +686,9 @@ fn handle(
         "/v1/models" => {
             allowed("GET")?;
             let data: Vec<_> = service
-                .models()
+                .ids()
                 .iter()
-                .map(|m| json!({"id": m.id, "object": "model", "created": 0, "owned_by": "kwispr"}))
+                .map(|id| json!({"id": id, "object": "model", "created": 0, "owned_by": "kwispr"}))
                 .collect();
             Ok(answer(json!({"object": "list", "data": data})))
         }

@@ -129,6 +129,7 @@ pub fn loader(engine: Engine, ort_library: std::path::PathBuf) -> Loader {
     Arc::new(move |spec| {
         let started = Instant::now();
         let loaded: Loaded = match &spec.source {
+            Source::Silent => Ok(Box::new(Silent) as Session),
             Source::Gguf(request) => RemoteSession::load(&engine, request).map(|session| {
                 if let Some(device) = &session.device {
                     log::info!("{} runs on {}", spec.id, device.encode());
@@ -160,6 +161,21 @@ pub fn loader(engine: Engine, ort_library: std::path::PathBuf) -> Loader {
         }
         loaded
     })
+}
+
+struct Silent;
+
+impl StreamingSession for Silent {
+    fn push(&mut self, _: &[f32]) -> speech_core::Result<Vec<Event>> {
+        Ok(Vec::new())
+    }
+    fn finish(&mut self) -> speech_core::Result<Vec<Event>> {
+        Ok(Vec::new())
+    }
+    fn reset(&mut self) {}
+    fn live(&self) -> bool {
+        false
+    }
 }
 
 /// The first inference is slow; spend it here.

@@ -24,6 +24,7 @@ mod overlay;
 mod paste;
 mod recognizer;
 mod refine;
+mod remote;
 mod sample;
 mod service;
 mod settings;
