@@ -552,9 +552,39 @@ impl Settings {
         })
         .collect();
         let pill = self.pill("profanity", segments, colors, cx);
+        let (terms, count) = (
+            self.state.config.english_terms,
+            self.state.config.words.len(),
+        );
+        let terms = self.switch("terms", terms, colors, cx, |on| {
+            Event::Change(Change::EnglishTerms(on))
+        });
+        let words = self
+            .pressable("words-open", colors, cx, |this, window, cx| {
+                this.show_page(Some(Sub::Words), window, cx)
+            })
+            .h(px(36.))
+            .px(px(12.))
+            .rounded(px(18.))
+            .bg(colors.raised)
+            .hover(move |style| style.text_color(colors.accent_text))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(if count == 0 {
+                "Добавить".to_string()
+            } else {
+                count.to_string()
+            })
+            .child(div().text_color(colors.muted).child("›"));
         card(colors, "ТЕКСТ")
+            .gap(px(4.))
             .child(line("Убирать слова-паразиты", switch))
             .child(line("Мат", pill))
+            .child(line("Английские термины латиницей", terms))
+            .child(line("Свои слова", words))
     }
 
     fn paste_card(&mut self, width: f32, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {

@@ -3,6 +3,8 @@
 //! every choice back as an event; it keeps no settings of its own.
 
 mod controls;
+mod dictionary;
+mod field;
 mod models;
 mod stage;
 
@@ -14,7 +16,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, CursorStyle, Decorations,
+    AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, CursorStyle, Decorations, Entity,
     FocusHandle, FontFeatures, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
     KeyUpEvent, MouseButton, ParentElement as _, Pixels, Render, ResizeEdge, ScrollHandle,
     SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -32,12 +34,16 @@ use crate::{
     models::Row,
     options::Change,
     theme::{self, FONT, Palette, faded},
+    words::Vocabulary,
 };
+use dictionary::Editor;
+use field::Field;
+use models::{Look, faded_end, page_header};
 
 const TITLE: &str = "Настройки диктовки";
 /// The visible panel.
 const WIDTH: f32 = 720.;
-const HEIGHT: f32 = 680.;
+const HEIGHT: f32 = 744.;
 const MIN_WIDTH: f32 = 700.;
 const MIN_HEIGHT: f32 = 480.;
 /// The invisible margin around it that holds the shadow and the resize edges.
@@ -102,6 +108,13 @@ enum Menu {
     Paste,
 }
 
+/// The page that slides over the main view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sub {
+    Models,
+    Words,
+}
+
 struct Tween {
     from: f32,
     to: f32,
@@ -114,8 +127,22 @@ pub struct Settings {
     focus: HashMap<SharedString, FocusHandle>,
     root: FocusHandle,
     scroll: ScrollHandle,
-    /// The models page is shown.
+    /// A sub page is shown.
     page: bool,
+    /// Which one is shown or sliding away.
+    sub: Sub,
+    words_scroll: ScrollHandle,
+    /// The fields of the word editor and of the check line.
+    written: Entity<Field>,
+    heard: Entity<Field>,
+    probe: Entity<Field>,
+    editor: Option<Editor>,
+    /// The word whose removal waits for a yes.
+    removing: Option<usize>,
+    /// What dictation would do with the settings as chosen.
+    vocabulary: Vocabulary,
+    /// Text dictated into the words page, to be put at the caret.
+    dictated: Option<String>,
     list_scroll: ScrollHandle,
     /// Child of the models list by id, to bring a focused row into view.
     row_at: Vec<(String, usize)>,
@@ -185,9 +212,30 @@ impl Settings {
             }
             cx.notify();
         });
+        let written = cx.new(|cx| Field::new("Например, Vercel", cx));
+        let heard = cx.new(|cx| Field::new("версель, весел", cx));
+        let probe = cx.new(|cx| Field::new("открой пул реквест на гитхабе", cx));
+        let mut subscriptions = vec![appearance, visibility, activation];
+        for field in [&written, &heard] {
+            subscriptions.push(cx.observe(field, |this, _, cx| {
+                this.retype();
+                cx.notify();
+            }));
+        }
+        subscriptions.push(cx.observe(&probe, |_, _, cx| cx.notify()));
+        let vocabulary = Vocabulary::new(&state.config);
         Self {
             state,
             sender,
+            sub: Sub::Models,
+            words_scroll: ScrollHandle::new(),
+            written,
+            heard,
+            probe,
+            editor: None,
+            removing: None,
+            vocabulary,
+            dictated: None,
             focus: HashMap::new(),
             root,
             scroll: ScrollHandle::new(),
@@ -212,7 +260,7 @@ impl Settings {
             tried_since: None,
             slider: Default::default(),
             dragging: None,
-            _subscriptions: vec![appearance, visibility, activation],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -230,9 +278,19 @@ impl Settings {
         }
         if state.tried != self.state.tried && state.tried.is_some() {
             self.tried_since = Some(Instant::now());
+            if self.page && self.sub == Sub::Words {
+                self.dictated = state.tried.as_ref().map(|(_, text)| text.clone());
+            }
         }
         if state.show_models != self.state.show_models {
             self.page = true;
+            self.sub = Sub::Models;
+        }
+        if state.config.words != self.state.config.words {
+            self.removing = None;
+        }
+        if !self.vocabulary.built_from(&state.config) {
+            self.vocabulary = Vocabulary::new(&state.config);
         }
         self.state = state;
         cx.notify();
@@ -320,9 +378,20 @@ impl Settings {
     /// A short window scrolls; what the keyboard reaches must be in view. The
     /// main content is little more than a window high, so its two ends are
     /// enough; the models list is scrolled to the row.
-    fn scroll_to_focused(&self, window: &Window) {
-        const LOWER: [&str; 4] = ["fillers", "profanity", "autostart", "change-model"];
+    fn scroll_to_focused(&self, window: &Window, cx: &App) {
+        const LOWER: [&str; 6] = [
+            "fillers",
+            "profanity",
+            "terms",
+            "words-open",
+            "autostart",
+            "change-model",
+        ];
         let focused = self.focus.iter().find(|(_, h)| h.is_focused(window));
+        if self.page && self.sub == Sub::Words {
+            self.scroll_words(focused.map(|(id, _)| id), window, cx);
+            return;
+        }
         let Some((id, _)) = focused else { return };
         if self.page {
             if let Some((_, child)) = self
@@ -343,15 +412,26 @@ impl Settings {
         self.scroll.set_offset(point(px(0.), y));
     }
 
-    fn show_page(&mut self, models: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.page = models;
+    /// A sub page, or back to the main view.
+    fn show_page(&mut self, page: Option<Sub>, window: &mut Window, cx: &mut Context<Self>) {
+        let left = self.sub;
+        self.page = page.is_some();
+        self.sub = page.unwrap_or(left);
+        self.editor = None;
+        self.removing = None;
+        self.dictated = None;
         self.open = None;
         self.deleting = None;
         if self.capturing {
             self.end_capture(None, cx);
         }
         // The control exists from the next frame on; its handle now.
-        let id: SharedString = if models { "back" } else { "change-model" }.into();
+        let id: SharedString = match (page, left) {
+            (Some(_), _) => "back",
+            (None, Sub::Models) => "change-model",
+            (None, Sub::Words) => "words-open",
+        }
+        .into();
         let handle = self.handle(&id, cx);
         window.focus(&handle, cx);
         cx.notify();
@@ -452,7 +532,7 @@ impl Settings {
                 } else {
                     window.focus_next(cx);
                 }
-                self.scroll_to_focused(window);
+                self.scroll_to_focused(window, cx);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -460,11 +540,21 @@ impl Settings {
                 self.step_menu(if key == "up" { -1 } else { 1 }, window, cx);
                 cx.stop_propagation();
             }
+            "enter" if !commanding && !held.shift && self.editing_field(window, cx) => {
+                if !event.is_held {
+                    self.save_word(window, cx);
+                }
+                cx.stop_propagation();
+            }
             "escape" => {
-                if self.deleting.is_some() {
+                if self.editor.is_some() {
+                    self.close_editor(window, cx);
+                } else if self.removing.is_some() {
+                    self.stop_removing(window, cx);
+                } else if self.deleting.is_some() {
                     self.stop_deleting(window, cx);
                 } else if self.page {
-                    self.show_page(false, window, cx);
+                    self.show_page(None, window, cx);
                 } else if !self.close_menu(window, cx) {
                     window.remove_window();
                 }
@@ -671,6 +761,7 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme::palette(is_dark(window.appearance()));
         self.moving = false;
+        self.take_dictated(window, cx);
         self.start_ticker(window, cx);
         if self
             .tried_since
@@ -683,10 +774,13 @@ impl Render for Settings {
         let inner = (width - inset * 2.).max(MIN_WIDTH);
         let column = (inner - SIDE * 2. - GAP) / 2.;
 
-        // 0 is the main view, 1 the models page; between them both slide.
+        // 0 is the main view, 1 a sub page; between them both slide.
         let slide = self.tween("page", if self.page { 1. } else { 0. });
         let main = (slide < 1.).then(|| self.main_page(inner, column, colors, window, cx));
-        let models = (slide > 0.).then(|| self.models_page(colors, cx));
+        let sub = (slide > 0.).then(|| match self.sub {
+            Sub::Models => self.models_page(colors, cx),
+            Sub::Words => self.words_page(colors, cx),
+        });
         let at = |offset: f32| {
             div()
                 .absolute()
@@ -703,7 +797,7 @@ impl Render for Settings {
             .min_h_0()
             .overflow_hidden()
             .children(main.map(|page| at(-slide).child(page)))
-            .children(models.map(|page| at(1. - slide).child(page)));
+            .children(sub.map(|page| at(1. - slide).child(page)));
         let panel = div()
             .relative()
             .flex()

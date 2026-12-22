@@ -107,7 +107,7 @@ fn badge(live: bool, colors: Palette) -> gpui::Div {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Look {
+pub(super) enum Look {
     Primary,
     Plain,
     Quiet,
@@ -120,7 +120,7 @@ impl Settings {
         self.state.models.iter().find(|r| &r.id == id)
     }
 
-    fn button(
+    pub(super) fn button(
         &mut self,
         id: String,
         label: impl Into<SharedString>,
@@ -456,34 +456,28 @@ impl Settings {
         )
     }
 
+    pub(super) fn back_button(
+        &mut self,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        self.pressable("back", colors, cx, |this, window, cx| {
+            this.show_page(None, window, cx)
+        })
+        .size(px(36.))
+        .flex_shrink_0()
+        .rounded(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |style| style.bg(colors.raised))
+        .child(arrow(colors.text))
+    }
+
     /// The page with the whole catalogue.
     pub(super) fn models_page(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let back = self
-            .pressable("back", colors, cx, |this, window, cx| {
-                this.show_page(false, window, cx)
-            })
-            .size(px(36.))
-            .rounded(px(18.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .hover(move |style| style.bg(colors.raised))
-            .child(arrow(colors.text));
-        let header = div()
-            .flex_shrink_0()
-            .px(px(SIDE - 2.))
-            .pb(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(back)
-            .child(
-                div()
-                    .text_size(px(20.))
-                    .line_height(px(26.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Модели"),
-            );
+        let back = self.back_button(colors, cx);
+        let header = page_header(back, "Модели");
 
         let rows = self.state.models.clone();
         let current = self.current().map(|r| r.id.clone());
@@ -575,23 +569,7 @@ impl Settings {
             .flex_col()
             .child(header)
             .children(self.notice_line(colors))
-            .child(
-                div().relative().flex_1().min_h_0().child(scroll).child(
-                    // A hint that the list goes on.
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(px(18.))
-                        .rounded_b(px(RADIUS))
-                        .bg(linear_gradient(
-                            0.,
-                            linear_color_stop(colors.base, 0.),
-                            linear_color_stop(faded(colors.base, 0.), 1.),
-                        )),
-                ),
-            )
+            .child(faded_end(scroll, colors))
     }
 
     /// The main view's line about the model, with the way to the page.
@@ -650,7 +628,7 @@ impl Settings {
             look,
             colors,
             cx,
-            |this, window, cx| this.show_page(true, window, cx),
+            |this, window, cx| this.show_page(Some(Sub::Models), window, cx),
         );
         div()
             .px(px(SIDE))
@@ -707,6 +685,44 @@ impl Settings {
             )
             .into_any_element()
     }
+}
+
+/// The way back and the name of a sub page; a button may follow.
+pub(super) fn page_header(back: impl IntoElement, title: &'static str) -> gpui::Div {
+    div()
+        .flex_shrink_0()
+        .px(px(SIDE - 2.))
+        .pb(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(back)
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(20.))
+                .line_height(px(26.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+}
+
+/// A scrolling page with a hint at its lower edge that it goes on.
+pub(super) fn faded_end(scroll: impl IntoElement, colors: Palette) -> gpui::Div {
+    div().relative().flex_1().min_h_0().child(scroll).child(
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(18.))
+            .rounded_b(px(RADIUS))
+            .bg(linear_gradient(
+                0.,
+                linear_color_stop(colors.base, 0.),
+                linear_color_stop(faded(colors.base, 0.), 1.),
+            )),
+    )
 }
 
 /// A left arrow drawn with strokes: the bundled font's glyph is thin.
