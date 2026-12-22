@@ -633,7 +633,9 @@ impl Dictation {
                 self.model_ok = Some(true);
                 self.live = live;
                 self.machine.set_live(live);
-                if self.picked.take().as_deref() == Some(&id) {
+                // A report about an earlier model leaves a newer choice waiting.
+                if self.picked.as_deref() == Some(&id) {
+                    self.picked = None;
                     self.change(Change::Model(id.clone()));
                 }
                 self.model = Some(id);
