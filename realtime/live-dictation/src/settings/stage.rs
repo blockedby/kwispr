@@ -242,7 +242,7 @@ impl Settings {
             ("Нажмите на клавишу, чтобы сменить".into(), colors.muted)
         };
         let mode = self.state.config.mode;
-        let segments = [(Mode::Hold, "Держать"), (Mode::Toggle, "Нажать дважды")]
+        let segments = [(Mode::Hold, "Держать"), (Mode::Toggle, "По нажатию")]
             .into_iter()
             .map(|(value, label)| Segment {
                 label,
@@ -352,7 +352,7 @@ impl Settings {
         } else if self.state.config.mode == Mode::Hold {
             "Держите клавишу и говорите — проверьте прямо здесь"
         } else {
-            "Нажмите, скажите фразу и нажмите ещё раз"
+            "Нажмите — запись пойдёт, нажмите ещё раз — текст вставится"
         };
         let shadow = vec![BoxShadow {
             color: faded(rgb(0x000000), if colors.dark { 0.45 } else { 0.25 }).into(),

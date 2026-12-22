@@ -454,7 +454,7 @@ impl Dictation {
                     wanted.hotkey,
                     match wanted.mode {
                         Mode::Hold => "удерживать",
-                        Mode::Toggle => "нажать дважды",
+                        Mode::Toggle => "по нажатию",
                     }
                 ),
             },
