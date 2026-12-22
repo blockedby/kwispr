@@ -25,6 +25,33 @@ use crate::{
 /// its own limit is `time_limit`.
 const HUNG: Duration = Duration::from_secs(60);
 
+/// Lengths recognized once after loading, in seconds. A graphics driver compiles a model's
+/// shaders when it first meets a size, which took up to 4 s and lost the first second
+/// passes; its cache makes this quick from then on.
+const WARM_UP: [usize; 5] = [2, 5, 10, 20, 40];
+
+/// Faint noise: silence is not recognized at all.
+fn noise(seconds: usize) -> Vec<f32> {
+    let mut state = 1u32;
+    (0..seconds * speech_core::SAMPLE_RATE as usize)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state as f32 / u32::MAX as f32 - 0.5) * 0.02
+        })
+        .collect()
+}
+
+fn warm_up(session: &mut dyn StreamingSession) -> speech_core::Result<()> {
+    for seconds in WARM_UP {
+        session.reset();
+        session.push(&noise(seconds))?;
+        session.finish()?;
+    }
+    Ok(())
+}
+
 /// How long the live text waits for the better one. A graphics card takes under 0.2 s for
 /// 15 s of speech and 0.6 s for a minute, a processor about 1 s for 30 s; the rest is room
 /// for a busy machine.
@@ -111,6 +138,7 @@ pub fn loader(engine: Engine) -> Loader {
         let started = Instant::now();
         let mut session = RemoteSession::load(&engine, request)?;
         session.set_reply_timeout(HUNG);
+        warm_up(&mut session).map_err(|e| LoadError::Failed(e.to_string()))?;
         log::info!(
             "second pass ready in {} ms on {}",
             started.elapsed().as_millis(),
