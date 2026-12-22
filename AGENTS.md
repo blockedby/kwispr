@@ -1,67 +1,84 @@
 # Agent instructions for Kwispr
 
-## Default branch and workflow
+## Branches and pull requests
 
-- Treat `openrouter-backend` as the active integration branch for this fork unless the user says otherwise.
-- Use dedicated git worktrees for parallel agent work; do not edit the main checkout from multiple agents at once.
-- Keep changes small, scoped to the assigned issue, and commit only after verification passes.
+- `main` is the integration and release branch. Branch from an up-to-date `origin/main` and open pull requests into `main`. `openrouter-backend` is historical; do not target it.
+- `origin` (`blockedby/kwispr`) is this project. `upstream` is the repository it was forked from; do not push or open pull requests there.
+- Use a dedicated git worktree per task. Do not edit the main checkout from several agents, and leave other worktrees and their uncommitted changes alone.
+- Name branches by kind: `feat/…`, `fix/…`, `ci/…`, `docs/…`, `release/<version>`. Title pull requests the same way: `fix(meetings): …`. They are squash-merged, so the title becomes the commit subject on `main`.
+- Keep changes small and scoped to the task, and commit only after verification passes.
+- The repository is public. Before committing, inspect the staged diff and file list: no keys, `.env` files, recordings, personal data, model weights or built binaries.
 
-## Prefer Podman for builds and tests
+## Releases
 
-This project intentionally carries Podman build/test wrappers so agents do not depend on the host having every KDE/Rust/Vulkan dependency installed.
+A merge into `main` publishes nothing by itself. A release is a separate pull request that raises `VERSION`, adds `docs/releases/<version>.md` and carries the `release` label before it is merged; CI then tests, builds and publishes it. Bump the version, add the label or merge a release only when the user asks for one.
 
-### KDE Whisper
+Read [docs/releases.md](docs/releases.md) before touching a release, `VERSION`, `packaging/`, `scripts/release/` or the workflows. Release asset names are a contract with self-update (`kwispr-update.py`).
 
-For KDE/Qt/CMake changes under `kde-whisper/`, prefer:
+## Repository map
 
-```bash
-./kde-whisper/scripts/podman-test.sh
-```
+| Path | What it is |
+|---|---|
+| `kwispr.sh` | Command-line dictation: record, transcribe, paste |
+| `kwispr-*.py`, `kwispr_meetings/` | Python helpers: models, audio files, meetings, self-update |
+| `kde-whisper/` | KDE tray and settings app (Qt 6, KF6, CMake) |
+| `rust-local-stt/` | Local speech-to-text server; its `vendor/` holds patched `transcribe-cpp` crates |
+| `models/local-stt-catalog.json` | Model catalogue shared by the CLI, the KDE app and the Rust server |
+| `install.sh`, `setup.sh`, `packaging/` | Per-user install, and the Arch and Debian packages |
+| `tests/`, `test_kwispr_models.py` | Python tests |
 
-For targeted KDE tests:
+A directory may have its own `AGENTS.md`; read it before changing files there.
 
-```bash
-./kde-whisper/scripts/podman-test.sh -R <CTestName>
-```
+## Behaviour to preserve
 
-Do not assume the host has all Qt/KF6/CMake/Vulkan pieces even if a local `kde-whisper/build/` exists.
+- `kwispr.sh` is the reliable dictation path. Do not break it while working on the KDE app or native features.
+- Keep existing defaults. Put new behaviour behind a setting that is off by default, unless the user asks otherwise.
+- User settings live in `~/.config/kwispr/config.env`, which can contain API keys. Do not print, copy or commit it.
+- Changes to `rust-local-stt/vendor/` must be recorded as described in [its README](rust-local-stt/vendor/README.md).
 
-### Local STT Rust runtime
+## Builds and tests
 
-For `rust-local-stt/` changes, prefer the Podman builder because the host may lack Rust/CMake/Vulkan headers:
+Prefer the Podman wrappers: the host may lack Rust, CMake, Qt/KF6 or Vulkan headers, even if a local build directory exists. A host failure over a missing system dependency, such as `Vulkan_INCLUDE_DIR`, is not a code failure until the Podman path has been tried.
 
-```bash
-./rust-local-stt/build-in-podman.sh
-```
+The wrappers handle a proxy on the host's loopback address through `scripts/podman-network.sh`; use it in any new wrapper.
 
-For Rust tests, use the same builder image instead of plain host `cargo test`:
+### Shell and Python
 
-```bash
-podman build -t kwispr-local-stt-builder -f rust-local-stt/Containerfile rust-local-stt
-podman run --rm \
-  -v "$PWD":/work:Z \
-  -w /work/rust-local-stt \
-  kwispr-local-stt-builder \
-  cargo test
-```
-
-If a host `cargo test` fails with missing `Vulkan_INCLUDE_DIR` or similar system dependency errors, do not treat that as a code failure until the Podman path has been tried.
-
-## Existing reliable CLI path
-
-- `kwispr.sh` is the reliable dictation toggle path; do not break it while adding KDE/native features.
-- Keep default behavior unchanged unless an opt-in environment variable explicitly enables new behavior.
-- Contract tests live under `tests/`, especially `tests/test_kwispr_sh_contract.py`.
-
-## Verification expectations
-
-- For shell/CLI changes: run relevant Python unittest(s), e.g.
+Run the tests for what you changed, then the CI groups it can affect:
 
 ```bash
 python3 -m unittest tests/test_kwispr_sh_contract.py
-python3 -m unittest discover
+python3 scripts/ci/python-tests.py --list
+python3 scripts/ci/python-tests.py shell      # or installer, meetings, other
 ```
 
-- For KDE changes: run the KDE Podman test wrapper.
-- For Rust local STT changes: run Rust build/tests in Podman.
-- Record exact commands and results in the final worker summary.
+The groups together are the full suite and can run in parallel. `installer` is slow. CI uses Python 3.13 and jq 1.8.2; jq 1.8.1 and older fail a prompt-length test.
+
+### KDE Whisper
+
+```bash
+./kde-whisper/scripts/podman-test.sh
+./kde-whisper/scripts/podman-test.sh -R <CTestName>
+```
+
+### Local STT server
+
+```bash
+./rust-local-stt/build-in-podman.sh           # release build
+```
+
+Tests, in the builder image that the script creates:
+
+```bash
+source scripts/podman-network.sh && kwispr_podman_network_args
+podman run "${podman_network_args[@]}" --rm -v "$PWD":/work:Z \
+  kwispr-local-stt-builder cargo test --locked
+```
+
+### What CI covers
+
+CI runs on every pull request. It skips the KDE and Rust jobs when nothing they depend on changed, so a skipped job is not a passed one. Native packages are built only for releases and manual candidates. See [docs/releases.md](docs/releases.md#continuous-integration).
+
+## Reporting
+
+Give the exact commands you ran and their results. Say plainly what failed, what was skipped and what was not tested.
