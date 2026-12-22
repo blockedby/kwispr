@@ -24,9 +24,12 @@ use gpui::{
     WindowDecorations, WindowOptions, div, point, prelude::FluentBuilder as _, px, rgb,
 };
 
+use speech_core::device::{self, Choice};
+
 use crate::{
     app::Notice,
     app::{Event, Sender},
+    compute,
     config::{Config, Mode, PasteMethod, Profanity},
     devices::Device,
     instance,
@@ -44,7 +47,7 @@ use models::{Look, faded_end, page_header};
 const TITLE: &str = "Настройки диктовки";
 /// The visible panel.
 const WIDTH: f32 = 720.;
-const HEIGHT: f32 = 808.;
+const HEIGHT: f32 = 872.;
 const MIN_WIDTH: f32 = 700.;
 const MIN_HEIGHT: f32 = 480.;
 /// The invisible margin around it that holds the shadow and the resize edges.
@@ -103,14 +106,18 @@ pub struct State {
     pub show_models: u64,
     /// The model of the second pass in memory.
     pub refine: refine::State,
-    /// Models run on a graphics card; `None` until the engine has said.
-    pub accelerated: Option<bool>,
+    /// What GGUF models can run on; `None` until the engine has said, `Some(None)` if it
+    /// could not.
+    pub compute: Option<Option<Vec<device::Info>>>,
+    /// Where the GGUF model in use runs.
+    pub runs_on: Option<device::Info>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Menu {
     Device,
     Paste,
+    Compute,
 }
 
 /// The page that slides over the main view.

@@ -12,7 +12,7 @@ use std::{
 };
 
 use speech_core::{
-    Event, StreamingSession, create_session,
+    Event, StreamingSession, create_session, device,
     remote::{Engine, LoadError, RemoteSession},
 };
 
@@ -76,6 +76,8 @@ pub enum Output {
     Ready {
         id: String,
         live: bool,
+        /// Where a GGUF model runs.
+        device: Option<device::Info>,
     },
     /// The old model was removed from memory to make room for `id`.
     Unloaded {
@@ -86,6 +88,8 @@ pub enum Output {
         id: String,
         message: String,
         active: Option<String>,
+        /// Where the active model runs, which may have been loaded afresh.
+        device: Option<device::Info>,
     },
     Text {
         id: u64,
@@ -123,7 +127,9 @@ pub fn loader(engine: Engine, ort_library: std::path::PathBuf) -> Loader {
         let started = Instant::now();
         let loaded: Loaded = match &spec.source {
             Source::Gguf(request) => RemoteSession::load(&engine, request).map(|session| {
-                log::info!("{} runs on {}", spec.id, session.device);
+                if let Some(device) = &session.device {
+                    log::info!("{} runs on {}", spec.id, device.encode());
+                }
                 Box::new(session) as Session
             }),
             // Without the library `ort` panics instead of returning an error.
@@ -299,7 +305,12 @@ impl<O: FnMut(Output)> Worker<O> {
             self.wanted = None;
             self.ready = None;
             let live = self.session().is_some_and(|s| s.live());
-            (self.output)(Output::Ready { id: spec.id, live });
+            let device = self.session().and_then(|s| s.device().cloned());
+            (self.output)(Output::Ready {
+                id: spec.id,
+                live,
+                device,
+            });
             return;
         }
         self.wanted = Some(spec.clone());
@@ -332,8 +343,9 @@ impl<O: FnMut(Output)> Worker<O> {
             .map(|(spec, _)| spec.clone());
         if matches!(loaded, Err(LoadError::NoMemory(_)))
             && let Some(old) = &old
-            && old.id != spec.id
+            && *old != spec
         {
+            // The same model on another device takes memory of its own too.
             self.active = None;
             (self.output)(Output::Unloaded {
                 id: spec.id.clone(),
@@ -343,10 +355,11 @@ impl<O: FnMut(Output)> Worker<O> {
         match loaded {
             Ok(session) => {
                 let live = session.live();
+                let device = session.device().cloned();
                 let id = spec.id.clone();
                 self.active = Some((spec, Some(session)));
                 release_memory();
-                (self.output)(Output::Ready { id, live });
+                (self.output)(Output::Ready { id, live, device });
             }
             Err(error) => {
                 let id = spec.id.clone();
@@ -365,10 +378,12 @@ impl<O: FnMut(Output)> Worker<O> {
                         None
                     }
                 };
+                let device = self.session().and_then(|s| s.device().cloned());
                 (self.output)(Output::LoadFailed {
                     id,
                     message: message(&error),
                     active,
+                    device,
                 });
             }
         }
@@ -556,6 +571,7 @@ mod tests {
                     language: String::new(),
                     live: true,
                     memory_mib: 0,
+                    device: String::new(),
                 }),
             }
         }
@@ -744,6 +760,42 @@ mod tests {
             ]);
             rig.dictate(1);
             rig.expect(&["done big"]);
+        }
+
+        /// The same model, asked to run elsewhere.
+        fn moved(id: &str, device: &str) -> Spec {
+            let mut moved = spec(id);
+            if let Source::Gguf(request) = &mut moved.source {
+                request.device = device.into();
+            }
+            moved
+        }
+
+        #[test]
+        fn a_device_change_waits_for_the_dictation_and_survives_a_failure() {
+            let rig = rig();
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a", "ready a"]);
+            rig.recognizer.start(1);
+            rig.recognizer.switch(moved("a", "cpu"));
+            rig.expect(&["loading a"]);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(rig.out.try_recv().is_err());
+            rig.recognizer.finish(1);
+            rig.expect(&["done a", "ready a"]);
+            // The new device fails: the model stays where it is and works.
+            rig.fail("a", LoadError::Failed("bad driver".into()));
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a", "failed a, active a"]);
+            rig.dictate(2);
+            rig.expect(&["done a"]);
+            // No room beside its own copy: that one goes first, and returns on failure.
+            rig.fail("a", LoadError::NoMemory("full".into()));
+            rig.fail("a", LoadError::NoMemory("still".into()));
+            rig.recognizer.switch(spec("a"));
+            rig.expect(&["loading a", "unloaded for a", "failed a, active a"]);
+            rig.dictate(3);
+            rig.expect(&["done a"]);
         }
 
         #[test]

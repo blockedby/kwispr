@@ -13,7 +13,8 @@ and the four ONNX graphs it names. ONNX Runtime is loaded at run time from
 `cpp` runs models through transcribe.cpp 0.6.0 (the crates.io `transcribe-cpp`, built from
 source; the older KWispr in `rust-local-stt` keeps its own patched 0.4.0): streaming ones give
 partials, the others recognize in `finish` (`live()` tells which). `remote` is the same trait over the
-`kwispr-engine` child process, so the caller links no native code of it. The engine's
+`kwispr-engine` child process, so the caller links no native code of it. `device` describes
+the compute devices (`kwispr-engine --devices`) and remembers a chosen one. The engine's
 libraries are gathered into `target/<profile>/engine-lib`; put that on `LD_LIBRARY_PATH`.
 
 ## Build and test

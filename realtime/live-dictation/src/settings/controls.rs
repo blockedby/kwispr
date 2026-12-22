@@ -15,6 +15,7 @@ impl Menu {
         match self {
             Self::Device => "device",
             Self::Paste => "paste",
+            Self::Compute => "compute",
         }
     }
 }
@@ -228,7 +229,7 @@ impl Settings {
     }
 
     /// The current value as a button; the choices float under it.
-    fn dropdown(
+    pub(super) fn dropdown(
         &mut self,
         menu: Menu,
         width: f32,
@@ -245,6 +246,9 @@ impl Settings {
                 this.open = (this.open != Some(menu)).then_some(menu);
                 if menu == Menu::Device {
                     this.send(Event::RefreshDevices);
+                }
+                if menu == Menu::Compute {
+                    this.send(Event::RefreshCompute);
                 }
                 if this.open.is_some() {
                     // The item exists from the next frame on; its handle now.
@@ -267,7 +271,7 @@ impl Settings {
                     .text_color(colors.muted)
                     .child(if open { "▲" } else { "▼" }),
             );
-        let mut column = div().flex().flex_col().child(head);
+        let column = div().flex().flex_col().child(head);
         let shown = self.tween(format!("{id}-open"), if open { 1. } else { 0. });
         if !open {
             return column;
@@ -277,6 +281,7 @@ impl Settings {
             .occlude()
             .w(px(width))
             .mt(px(6. - 4. * (1. - shown)))
+            .mb(px(6.))
             .p(px(4.))
             .rounded(px(12.))
             .bg(colors.raised)
@@ -324,13 +329,19 @@ impl Settings {
                 .child(div().flex_1().min_w_0().truncate().child(label));
             list = list.child(item);
         }
-        // Laid out in an empty box of its own, so that it opens below the button.
-        column = column.child(
-            div()
-                .h(px(0.))
-                .child(deferred(anchored().snap_to_window().child(list)).with_priority(1)),
-        );
-        column
+        // Laid out in an empty box of its own, so that it opens beside the button: above
+        // the one at the bottom of the window, below the others.
+        let above = menu == Menu::Compute;
+        let floating = anchored()
+            .snap_to_window()
+            .when(above, |a| a.anchor(gpui::Anchor::BottomLeft))
+            .child(list);
+        let slot = div().h(px(0.)).child(deferred(floating).with_priority(1));
+        if above {
+            div().flex().flex_col().child(slot).child(column)
+        } else {
+            column.child(slot)
+        }
     }
 
     fn slider_value(&self, x: Pixels) -> u64 {

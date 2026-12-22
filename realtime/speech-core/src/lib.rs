@@ -7,6 +7,7 @@
 
 #[cfg(feature = "transcribe-cpp")]
 pub mod cpp;
+pub mod device;
 pub mod gigaam;
 pub mod publication;
 pub mod remote;
@@ -90,6 +91,10 @@ pub trait StreamingSession: Send {
     /// `false` for models that only recognize in `finish`: `push` yields nothing.
     fn live(&self) -> bool {
         true
+    }
+    /// The compute device of the model, when the session can tell.
+    fn device(&self) -> Option<&device::Info> {
+        None
     }
 }
 

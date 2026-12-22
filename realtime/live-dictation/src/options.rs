@@ -17,6 +17,8 @@ pub enum Change {
     Profanity(Profanity),
     EnglishTerms(bool),
     Refine(bool),
+    /// Where GGUF models run.
+    Compute(String),
     /// The whole list of the user's words.
     Words(Vec<OwnWord>),
     /// The model that has just been loaded.
@@ -34,6 +36,7 @@ impl Change {
             Self::Profanity(value) => config.profanity = value,
             Self::EnglishTerms(value) => config.english_terms = value,
             Self::Refine(value) => config.refine = value,
+            Self::Compute(value) => config.compute = value,
             Self::Words(value) => config.words = value,
             Self::Model(value) => config.model = value,
         }

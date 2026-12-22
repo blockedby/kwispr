@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{wire, Error, Event, StreamingSession};
+use crate::{device, wire, Error, Event, StreamingSession};
 
 /// Loading reads gigabytes and compiles shaders.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -78,20 +78,19 @@ impl Engine {
         command
     }
 
-    /// Whether models run on a graphics card here; `None` if the engine cannot tell.
-    pub fn accelerated(&self) -> Option<bool> {
+    /// What models can run on here, best first; `None` if the engine cannot tell.
+    pub fn devices(&self) -> Option<Vec<device::Info>> {
         let output = self
             .command()
-            .arg("--accelerated")
+            .arg("--devices")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
             .ok()?;
-        match output.stdout.as_slice().trim_ascii() {
-            b"yes" => Some(true),
-            b"no" => Some(false),
-            _ => None,
-        }
+        let lines = std::str::from_utf8(&output.stdout).ok()?;
+        let devices: Vec<_> = lines.lines().filter_map(device::Info::decode).collect();
+        // The processor is always there: nothing at all is an engine that failed.
+        (!devices.is_empty()).then_some(devices)
     }
 }
 
@@ -101,7 +100,7 @@ pub struct RemoteSession {
     replies: mpsc::Receiver<std::io::Result<(u8, Vec<u8>)>>,
     live: bool,
     /// The device the model runs on.
-    pub device: String,
+    pub device: Option<device::Info>,
     /// The engine stopped answering.
     dead: bool,
     reply_timeout: Duration,
@@ -139,13 +138,13 @@ impl RemoteSession {
             requests,
             replies,
             live: request.live,
-            device: String::new(),
+            device: None,
             dead: false,
             reply_timeout: REPLY_TIMEOUT,
         };
         match session.ask(wire::LOAD, &request.encode(), LOAD_TIMEOUT) {
             Ok((wire::OK, payload)) => {
-                session.device = String::from_utf8_lossy(&payload).into_owned();
+                session.device = device::Info::decode(&String::from_utf8_lossy(&payload));
                 Ok(session)
             }
             Ok((wire::NO_MEMORY, payload)) => Err(LoadError::NoMemory(
@@ -230,6 +229,10 @@ impl StreamingSession for RemoteSession {
     fn live(&self) -> bool {
         self.live
     }
+
+    fn device(&self) -> Option<&device::Info> {
+        self.device.as_ref()
+    }
 }
 
 impl Drop for RemoteSession {
@@ -254,6 +257,7 @@ mod tests {
             language: String::new(),
             live: false,
             memory_mib: 0,
+            device: String::new(),
         };
         assert!(matches!(
             RemoteSession::load(&engine, &request),

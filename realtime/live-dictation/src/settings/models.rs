@@ -10,6 +10,7 @@ use crate::{
     },
 };
 use gpui::{ElementId, linear_color_stop, linear_gradient};
+use speech_core::device;
 
 const BUTTON: f32 = 34.;
 
@@ -576,6 +577,96 @@ impl Settings {
             .child(faded_end(scroll, colors))
     }
 
+    /// Where models compute: the choice, and what it means for the model in use.
+    fn placement(&mut self, width: f32, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let choice = Choice::parse(&self.state.config.compute);
+        let listed = self.state.compute.clone();
+        let devices = listed.clone().flatten().unwrap_or_default();
+        let cards = devices.iter().any(|d| d.class != device::Class::Processor);
+        let model = self.current().cloned();
+        let (mut line, bad) = match &listed {
+            None => ("Смотрю, что есть в этом компьютере…".into(), false),
+            Some(None) => (
+                "Список устройств недоступен: движок распознавания не отвечает.".into(),
+                true,
+            ),
+            Some(Some(_)) => compute::line(&compute::View {
+                choice: &choice,
+                devices: &devices,
+                model: model.as_ref().map(|m| m.name.as_str()),
+                fixed: model.as_ref().is_some_and(|m| m.id == DEFAULT),
+                runs_on: self.state.runs_on.as_ref(),
+                second: match &self.state.refine {
+                    refine::State::Ready(device) => device.as_ref(),
+                    _ => None,
+                },
+                loading: self.state.loading.is_some(),
+            }),
+        };
+        // With no card there is nothing to choose, unless one was chosen before.
+        let chosen = matches!(choice, Choice::Card { .. });
+        if matches!(&listed, Some(Some(_))) && !cards && !chosen {
+            line = "Видеокарта не найдена: все модели считает процессор.".into();
+        }
+        let list = (!devices.is_empty() && (cards || chosen)).then(|| {
+            let found = choice.find(&devices);
+            let mut choices = vec![(
+                "Автоматически".to_string(),
+                choice == Choice::Auto,
+                Change::Compute(String::new()),
+            )];
+            for (index, device) in devices.iter().enumerate() {
+                choices.push((
+                    compute::label(device, &devices),
+                    found == Some(index),
+                    Change::Compute(device.choice().encode()),
+                ));
+            }
+            if let Choice::Card { name, .. } = &choice
+                && found.is_none()
+            {
+                let absent = format!("{} (не найдена)", compute::saved_label(name));
+                choices.push((absent, true, Change::Compute(choice.encode())));
+            }
+            let current = choices
+                .iter()
+                .find(|c| c.1)
+                .map(|c| c.0.clone())
+                .unwrap_or_default();
+            self.dropdown(Menu::Compute, width, choices, current, colors, cx)
+                .w(px(width))
+                .flex_shrink_0()
+        });
+        div()
+            .mt(px(8.))
+            .pt(px(8.))
+            .border_t_1()
+            .border_color(colors.raised)
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().child("Где считать"))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(if bad {
+                                colors.accent_text
+                            } else {
+                                colors.muted
+                            })
+                            .child(line),
+                    ),
+            )
+            .children(list)
+    }
+
     /// The main view's line about the model, with the way to the page.
     pub(super) fn model_surface(&mut self, colors: Palette, cx: &mut Context<Self>) -> AnyElement {
         let loading = self
@@ -677,6 +768,7 @@ impl Settings {
             )
             .child(open);
         let refinement = self.refinement(colors, cx);
+        let placement = self.placement(272., colors, cx);
         div()
             .px(px(SIDE))
             .pt(px(GAP))
@@ -691,7 +783,8 @@ impl Settings {
                     .flex()
                     .flex_col()
                     .child(model_line)
-                    .children(refinement),
+                    .children(refinement)
+                    .child(placement),
             )
             .into_any_element()
     }
@@ -742,12 +835,12 @@ fn refine_hint(
     selected: Option<&str>,
     full: &Row,
     state: &refine::State,
-    accelerated: Option<bool>,
+    slow: bool,
 ) -> (String, bool) {
     let mut text = "Текст станет точнее и появится чуть позже.".to_string();
-    if accelerated == Some(false) {
+    if slow {
         text =
-            "Текст станет точнее. Без подходящей видеокарты его придётся заметно подождать.".into();
+            "Текст станет точнее. Без отдельной видеокарты его придётся заметно подождать.".into();
     }
     if selected != Some(DEFAULT) {
         return (format!("{text} Работает с моделью GigaAM-v4."), false);
@@ -782,13 +875,15 @@ impl Settings {
         let on = self.state.config.refine;
         let selected = self.state.model.as_deref();
         let applies = selected == Some(DEFAULT);
-        let (hint, bad) = refine_hint(
-            on,
-            selected,
-            &full,
-            &self.state.refine,
-            self.state.accelerated,
-        );
+        // Where the second pass runs, or would.
+        let choice = Choice::parse(&self.state.config.compute);
+        let devices = self.state.compute.iter().flatten().next();
+        let class = match &self.state.refine {
+            refine::State::Ready(Some(device)) => Some(device.class),
+            _ => devices.and_then(|d| choice.resolve(d)).map(|d| d.class),
+        };
+        let slow = class.is_some_and(compute::slow);
+        let (hint, bad) = refine_hint(on, selected, &full, &self.state.refine, slow);
         let switch = self.switch("refine", on, colors, cx, |on| {
             Event::Change(Change::Refine(on))
         });

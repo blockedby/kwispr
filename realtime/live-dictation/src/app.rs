@@ -15,16 +15,18 @@ use std::{
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc::UnboundedSender};
 use gpui::{App, AsyncApp, QuitMode, WindowHandle};
 
+use speech_core::device::{self, Choice};
+
 use crate::{
     audio::{self, Capture},
-    autostart,
+    autostart, compute,
     config::{self, Config, Mode, PasteMethod},
     control,
     devices::{self, Device},
     hotkey,
     models::{
         self, Library, Report,
-        catalog::{Catalog, DEFAULT, REFINER},
+        catalog::{Catalog, DEFAULT, Kind, REFINER},
         download,
     },
     options::{Change, Options},
@@ -42,8 +44,9 @@ pub enum Event {
     Input(Input),
     Recognizer(Output),
     Refiner(refine::Output),
-    /// Whether the engine runs models on a graphics card.
-    Accelerated(Option<bool>),
+    /// What GGUF models can run on; `None` if the engine cannot tell.
+    Compute(Option<Vec<device::Info>>),
+    RefreshCompute,
     /// Dictation so-and-so has waited long enough for its second pass.
     RefineLimit(u64),
     /// Registration result of a key; `registered` tells whether any key works.
@@ -136,7 +139,12 @@ struct Dictation {
     /// The second model that was last asked to be in memory.
     refine_spec: Option<models::Spec>,
     refine_state: refine::State,
-    accelerated: Option<bool>,
+    /// `None` until the engine has answered, `Some(None)` if it could not.
+    compute: Option<Option<Vec<device::Info>>>,
+    /// The device choice the models were last asked to load with.
+    placed: String,
+    /// Where the GGUF model in use runs.
+    runs_on: Option<device::Info>,
     /// The live recognizer's text of the dictation in its second pass, and when it began.
     second: Option<(u64, String, Instant)>,
     overlay: overlay::Controller,
@@ -233,6 +241,7 @@ impl Dictation {
                 self.vocabulary = Vocabulary::new(&self.options.active);
             }
         }
+        self.place();
         self.keep_refiner();
         if idle
             && !self.capturing
@@ -258,6 +267,47 @@ impl Dictation {
                 self.window.set(None);
             }
         }
+    }
+
+    /// Moves the GGUF model to the newly chosen device. The second pass follows by itself:
+    /// its description holds the choice too.
+    fn place(&mut self) {
+        if self.placed == self.options.active.compute {
+            return;
+        }
+        self.placed.clone_from(&self.options.active.compute);
+        // The model on its way, else the remembered one, which may have failed to load.
+        let remembered = Some(&self.options.active.model).filter(|id| self.library.installed(id));
+        let Some(id) = self
+            .loading
+            .as_ref()
+            .or(remembered)
+            .or(self.model.as_ref())
+            .cloned()
+        else {
+            return;
+        };
+        if self.is_gguf(&id) {
+            self.notice = None;
+            self.loading = Some(id.clone());
+            self.load(&id);
+        }
+    }
+
+    /// Whether the chosen device has a say in where `id` runs.
+    fn is_gguf(&self, id: &str) -> bool {
+        self.library
+            .catalog
+            .get(id)
+            .is_some_and(|m| m.kind == Kind::Gguf)
+    }
+
+    fn refresh_compute(&mut self) {
+        let engine = self.options.active.engine();
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let _ = sender.unbounded_send(Event::Compute(engine.devices()));
+        });
     }
 
     /// The second model belongs in memory while its switch is on and the live GigaAM-v4
@@ -287,7 +337,7 @@ impl Dictation {
             self.input(Input::Transcribed { id, text }, cx);
             return;
         }
-        if self.refine_state != refine::State::Ready {
+        let refine::State::Ready(device) = &self.refine_state else {
             log::info!("second pass skipped: {:?}", self.refine_state);
             if matches!(self.refine_state, refine::State::Failed(_)) {
                 self.refine_state = refine::State::Loading;
@@ -295,8 +345,9 @@ impl Dictation {
             }
             self.input(Input::Transcribed { id, text }, cx);
             return;
-        }
-        let limit = refine::time_limit(audio.len(), self.accelerated == Some(true));
+        };
+        let class = device.as_ref().map(|d| d.class);
+        let limit = refine::time_limit(audio.len(), class);
         self.second = Some((id, raw, Instant::now()));
         self.refiner.refine(id, audio);
         self.after(limit, Event::RefineLimit(id), cx);
@@ -419,7 +470,8 @@ impl Dictation {
             notice: self.notice.clone(),
             show_models: self.show_models,
             refine: self.refine_state.clone(),
-            accelerated: self.accelerated,
+            compute: self.compute.clone(),
+            runs_on: self.runs_on.clone(),
         }
     }
 
@@ -607,6 +659,7 @@ impl Dictation {
         self.library.refresh();
         self.autostart = autostart::enabled();
         self.refresh_devices(cx);
+        self.refresh_compute();
         if let Some(window) = self.window.get() {
             let asked = cx.update(|cx| {
                 window
@@ -643,6 +696,25 @@ impl Dictation {
             log::info!("settings window reopened to bring it forward");
             self.window.set(None);
             self.open_window(cx);
+        }
+    }
+
+    /// The device the models were last asked to load on, in words; `None` for the automatic
+    /// choice.
+    fn target(&self) -> Option<String> {
+        let choice = Choice::parse(&self.placed);
+        match &choice {
+            Choice::Auto => None,
+            Choice::Processor => Some("Процессор".into()),
+            // The list, which numbers identical cards, may not have been read yet.
+            Choice::Card { name, .. } => {
+                let devices = self.compute.iter().flatten().flatten().cloned();
+                let devices: Vec<_> = devices.collect();
+                Some(match choice.find(&devices) {
+                    Some(index) => compute::label(&devices[index], &devices),
+                    None => compute::saved_label(name),
+                })
+            }
         }
     }
 
@@ -735,8 +807,9 @@ impl Dictation {
                     self.model_ok = None;
                 }
             }
-            Output::Ready { id, live } => {
+            Output::Ready { id, live, device } => {
                 log::info!("active model {id}");
+                self.runs_on = device;
                 self.loading = None;
                 self.model_ok = Some(true);
                 self.live = live;
@@ -749,9 +822,12 @@ impl Dictation {
                 self.model = Some(id);
             }
             Output::Unloaded { id } => {
+                // Moved between devices, the model made room for itself.
+                let moved = self.model.as_deref() == Some(&id);
                 self.model = None;
+                self.runs_on = None;
                 self.model_ok = None;
-                self.notice = Some(Notice {
+                self.notice = (!moved).then(|| Notice {
                     text: format!(
                         "Обе модели не помещаются в память: прежняя выгружена, загружается {}.",
                         self.name_of(&id)
@@ -759,11 +835,38 @@ impl Dictation {
                     bad: false,
                 });
             }
+            // The model is still where it was: only the move failed.
+            Output::LoadFailed {
+                id,
+                message,
+                active: Some(active),
+                device,
+            } if active == id => {
+                self.runs_on = device;
+                self.loading = None;
+                self.picked = None;
+                self.model_ok = Some(true);
+                let text = match self.target() {
+                    Some(target) => format!("{target}: {message}."),
+                    None => format!("{}: {message}.", self.name_of(&id)),
+                };
+                log::warn!("{text}");
+                self.model = Some(active);
+                self.notice = Some(Notice {
+                    text: text.clone(),
+                    bad: true,
+                });
+                if self.window.get().is_none() {
+                    self.error(text, cx);
+                }
+            }
             Output::LoadFailed {
                 id,
                 message,
                 active,
+                device,
             } => {
+                self.runs_on = device;
                 self.loading = None;
                 self.picked = None;
                 self.model_ok = Some(active.is_some());
@@ -774,7 +877,14 @@ impl Dictation {
                     None if fallback => format!("Включается {}.", self.name_of(DEFAULT)),
                     None => "Выберите другую модель.".into(),
                 };
-                let text = format!("{}: {message}. {rest}", self.name_of(&id));
+                // A chosen device is named: it may be what failed.
+                let name = match self.target() {
+                    Some(target) if self.is_gguf(&id) => {
+                        format!("{} ({target})", self.name_of(&id))
+                    }
+                    _ => self.name_of(&id),
+                };
+                let text = format!("{name}: {message}. {rest}");
                 log::warn!("{text}");
                 self.model = active;
                 self.notice = Some(Notice { text, bad: true });
@@ -948,9 +1058,11 @@ impl Dictation {
             Event::Input(input) => self.input(input, cx),
             Event::Recognizer(output) => self.recognizer_output(output, cx),
             Event::Refiner(output) => self.refiner_output(output, cx),
-            Event::Accelerated(accelerated) => {
-                log::info!("graphics card for models: {accelerated:?}");
-                self.accelerated = accelerated;
+            Event::Compute(devices) => {
+                for device in devices.iter().flatten() {
+                    log::info!("compute device: {}", device.encode());
+                }
+                self.compute = Some(devices);
             }
             Event::RefineLimit(id) => {
                 if self.machine.refining(id) {
@@ -1004,6 +1116,7 @@ impl Dictation {
                 }
             }
             Event::RefreshDevices => self.refresh_devices(cx),
+            Event::RefreshCompute => self.refresh_compute(),
             Event::Devices(devices) => self.devices = Some(devices),
             Event::ShowSettings => self.show_settings(cx),
             Event::RaiseCheck => self.check_raise(cx),
@@ -1145,11 +1258,6 @@ pub fn run(
         let _ = results.unbounded_send(Event::Refiner(output));
     });
     let results = sender.clone();
-    let engine = config.engine();
-    std::thread::spawn(move || {
-        let _ = results.unbounded_send(Event::Accelerated(engine.accelerated()));
-    });
-    let results = sender.clone();
     let mut library = Library::new(
         Catalog::load(),
         models::store_of(&config),
@@ -1202,6 +1310,7 @@ pub fn run(
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             theme::load_fonts(cx);
+            let placed = config.compute.clone();
             let mut dictation = Dictation {
                 machine: Machine::new(config.mode),
                 vocabulary: Vocabulary::new(&config),
@@ -1215,7 +1324,9 @@ pub fn run(
                 refiner,
                 refine_spec: None,
                 refine_state: Default::default(),
-                accelerated: None,
+                compute: None,
+                placed: placed.clone(),
+                runs_on: None,
                 second: None,
                 overlay: Default::default(),
                 tray,
@@ -1252,6 +1363,7 @@ pub fn run(
                 tried: None,
                 shown: 0,
             };
+            dictation.refresh_compute();
             dictation.overlay.warm_up(cx);
             let warmed = cx.background_executor().timer(WARM_UP);
             cx.spawn(async move |cx| {

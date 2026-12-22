@@ -7,7 +7,7 @@ use std::{
 };
 
 use speech_core::{
-    cpp::{accelerated, CppSession},
+    cpp::{devices, CppSession},
     remote::LoadError,
     wire, StreamingSession,
 };
@@ -28,10 +28,12 @@ fn take_stdout() -> io::Result<std::fs::File> {
 }
 
 fn main() -> io::Result<()> {
-    // Asked before any model is loaded, so that the window can warn about a slow one.
-    if std::env::args().any(|a| a == "--accelerated") {
+    // The window lists them; one line each, best first.
+    if std::env::args().any(|a| a == "--devices") {
         let mut answer = take_stdout()?;
-        writeln!(answer, "{}", if accelerated() { "yes" } else { "no" })?;
+        for device in devices() {
+            writeln!(answer, "{}", device.encode())?;
+        }
         drop(answer);
         std::process::exit(0);
     }
@@ -50,7 +52,7 @@ fn main() -> io::Result<()> {
                 session = None;
                 match wire::Load::decode(&payload).map(|request| CppSession::load(&request)) {
                     Some(Ok(loaded)) => {
-                        let device = loaded.device().as_bytes().to_vec();
+                        let device = loaded.info().encode().into_bytes();
                         session = Some(loaded);
                         (wire::OK, device)
                     }

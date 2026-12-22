@@ -85,13 +85,34 @@ GigaAM-v4 is not in the shared catalogue: the older KWispr's engine cannot run i
   both do not fit into the GPU's memory, the old one is unloaded first and the window says so.
   If loading fails, the old one stays. The choice is remembered; if that model is gone at
   start, GigaAM-v4 is used, else the models page opens.
-- **GPU.** GGUF models run in the child process `kwispr-engine` on the discrete GPU, else an
-  integrated one, else the processor. `KWISPR_ENGINE_DEVICE=cpu` keeps them on the processor.
-  Without Vulkan or the engine's libraries the app still starts and GigaAM-v4 works.
+- **GPU.** GGUF models run in the child process `kwispr-engine`, on the device
+  [chosen](#where-models-run). Without Vulkan or the engine's libraries the app still starts
+  and GigaAM-v4 works.
 - **After-release models** show a small panel: «Слушаю» with the waveform, then «Распознаю».
 - **Threads.** The engine uses 2 threads on a GPU and 4 on the processor; with all of them a
   loaded machine slowed a 5 s phrase many times over, and the texts are the same.
   `KWISPR_ENGINE_THREADS` overrides.
+
+## Where models run
+
+«Где считать» applies to every GGUF model, the second pass included: «Автоматически» (the
+default: a discrete GPU, else an integrated one, else the processor), each graphics card, or
+the processor. The live GigaAM-v4 runs on the processor through ONNX Runtime whatever is
+chosen, and the window says so. The list comes from `kwispr-engine --devices`.
+
+A card is remembered by its UUID, PCI address and name, never by its index. If it is gone,
+the choice is automatic until it returns at a later load, and stays saved. A chosen card that
+has no room or fails to load is reported; the model stays where it was, and no other card is
+taken for it. `KWISPR_ENGINE_DEVICE=cpu`, meant for tests, keeps the engine on the processor
+whatever the setting says.
+
+Warm recognition after the release, median ms (Ryzen 7 7700, RTX 3080 Ti, its built-in
+Raphael graphics, load about 8-12, 15-22 for Whisper on the processor):
+
+| Model, speech | RTX 3080 Ti | Built-in graphics | Processor |
+| --- | --- | --- | --- |
+| GigaAM-v4 полная, 5 s / 15 s | 52 / 138 | 160 / 503 | 143 / 396 |
+| Whisper large-v3-turbo, 5 s / 15 s | 889 / 1025 | 6975 / 7366 | 5812 / 6019 |
 
 ## Second pass
 
@@ -102,7 +123,7 @@ only and needs the full one (255 MB, offered beside the switch). The full model 
 engine process of its own while the switch is on.
 
 The live text is pasted instead when the full model fails or crashes, is still loading, takes
-longer than 1 s + 0.05 s per second of speech (2 s + 0.15 s without a GPU), returns nothing, or
+longer than 1 s + 0.05 s per second of speech (2 s + 0.15 s without a discrete GPU), returns nothing, or
 returns under 70 % of the live words and at least two fewer. That last rule catches dropped
 phrases, not misheard words. An empty live text pastes nothing and skips the second pass.
 Pressing the key during the second pass pastes the live text of the previous phrase at once
@@ -172,6 +193,7 @@ the window is opened or focused. `config.env` is never written; of it, only `KWI
 | `words` | `[]` | Own words, `{ written, heard = [..] }`; they apply with `english_terms` off too. |
 | `model` | `"gigaam-v4"` | Catalogue id; the window sets it. |
 | `refine` | `false` | The [second pass](#second-pass). |
+| `compute` | `""` | [Where models run](#where-models-run); the window writes it. |
 | `models_directory` | `~/.local/share/kwispr/models` | GGUF models. |
 | `engine` | `""` | `kwispr-engine`; empty is the one beside the app. |
 | `model_directory` | `~/.local/share/kwispr-live/model` | GigaAM-v4. |

@@ -139,6 +139,7 @@ pub fn spec(config: &Config, store: &Store, model: &Model) -> Spec {
             language: model.language.clone(),
             live: model.live,
             memory_mib: model.memory_mib,
+            device: config.compute.clone(),
         }),
     };
     Spec {

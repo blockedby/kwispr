@@ -9,8 +9,9 @@ use transcribe_cpp::{
 };
 
 use crate::{
-    remote::LoadError, wire, Error, Event, Result, SegmentId, StreamingSession, Transcript,
-    SAMPLE_RATE,
+    device::{self, Choice, Class},
+    remote::LoadError,
+    wire, Error, Event, Result, SegmentId, StreamingSession, Transcript, SAMPLE_RATE,
 };
 
 /// Mean square of 100 ms, about -72 dBFS, below which there is nothing to recognize. Quiet
@@ -68,9 +69,24 @@ fn threads(device: &Device) -> i32 {
     chosen.min(i32::try_from(cores).unwrap_or(i32::MAX))
 }
 
-/// Devices to try, best first: a discrete GPU, then an integrated one, then the processor.
+fn info(device: &Device) -> device::Info {
+    device::Info {
+        class: match device.device_type {
+            DeviceType::Gpu | DeviceType::Accel => Class::Card,
+            DeviceType::Igpu => Class::Integrated,
+            DeviceType::Cpu | DeviceType::Unknown => Class::Processor,
+        },
+        pci: device.device_id.clone().unwrap_or_default(),
+        uuid: device.device_uuid.clone().unwrap_or_default(),
+        free_mib: device.memory_free >> 20,
+        total_mib: device.memory_total >> 20,
+        name: device.description.clone(),
+    }
+}
+
+/// Every device, best first: a discrete GPU, then an integrated one, then the processor.
 /// `KWISPR_ENGINE_DEVICE=cpu` keeps to the processor.
-fn candidates() -> Vec<Device> {
+fn available() -> Vec<Device> {
     let cpu_only = std::env::var("KWISPR_ENGINE_DEVICE").is_ok_and(|v| v == "cpu");
     let rank = |d: &Device| match d.device_type {
         DeviceType::Gpu => 0,
@@ -88,13 +104,22 @@ fn candidates() -> Vec<Device> {
     devices
 }
 
-/// Whether a model would run on a graphics card and not on the processor or the graphics
-/// built into it.
-pub fn accelerated() -> bool {
-    transcribe_cpp::init_backends_default().is_ok()
-        && candidates()
-            .iter()
-            .any(|d| matches!(d.device_type, DeviceType::Gpu | DeviceType::Accel))
+pub fn devices() -> Vec<device::Info> {
+    if transcribe_cpp::init_backends_default().is_err() {
+        return Vec::new();
+    }
+    available().iter().map(info).collect()
+}
+
+/// What a model may be loaded on: everything, best first, for the automatic choice and for a
+/// chosen device that is not there; a chosen device that is there, and nothing else.
+fn candidates(choice: &Choice) -> Vec<Device> {
+    let devices = available();
+    let infos: Vec<_> = devices.iter().map(info).collect();
+    match choice.find(&infos) {
+        Some(index) => vec![devices[index].clone()],
+        None => devices,
+    }
 }
 
 pub struct CppSession {
@@ -109,7 +134,7 @@ pub struct CppSession {
     generation: u32,
     pushed: u64,
     finished: bool,
-    device: String,
+    device: device::Info,
 }
 
 fn model_error(error: impl std::fmt::Display) -> LoadError {
@@ -117,12 +142,12 @@ fn model_error(error: impl std::fmt::Display) -> LoadError {
 }
 
 impl CppSession {
-    /// Loads on the best device with room for the model and recognizes a moment of silence,
-    /// so that the first dictation does not pay for it.
+    /// Loads on the asked device, or on the best one there is, and recognizes a moment of
+    /// silence, so that the first dictation does not pay for it.
     pub fn load(request: &wire::Load) -> std::result::Result<Self, LoadError> {
         transcribe_cpp::init_backends_default().map_err(model_error)?;
         let mut failure = LoadError::Failed("no compute device".into());
-        for device in candidates() {
+        for device in candidates(&Choice::parse(&request.device)) {
             let need = u64::from(request.memory_mib) << 20;
             let discrete = device.device_type == DeviceType::Gpu;
             // Vulkan spills over into host memory instead of failing, which is far too slow.
@@ -190,7 +215,7 @@ impl CppSession {
             generation: 0,
             pushed: 0,
             finished: false,
-            device: device.description,
+            device: info(&device),
         };
         let quiet = vec![0.0; SAMPLE_RATE as usize];
         if loaded.live {
@@ -206,7 +231,7 @@ impl CppSession {
     }
 
     /// The device the model runs on.
-    pub fn device(&self) -> &str {
+    pub fn info(&self) -> &device::Info {
         &self.device
     }
 

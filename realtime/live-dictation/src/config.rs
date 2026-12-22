@@ -66,6 +66,9 @@ pub struct Config {
     pub english_terms: bool,
     /// After the release the full GigaAM-v4 recognizes the recording once more.
     pub refine: bool,
+    /// Where GGUF models run, as `speech_core::device::Choice` writes it; empty is the
+    /// best device there is.
+    pub compute: String,
     /// PCI device id for the overlay, such as "0x2208"; empty lets GPUI choose.
     pub gpu_id: String,
     /// The user's own words; they apply whether or not the builtin terms do.
@@ -110,6 +113,7 @@ impl Default for Config {
             profanity: Profanity::Off,
             english_terms: true,
             refine: false,
+            compute: String::new(),
             gpu_id: String::new(),
             words: Vec::new(),
         }
@@ -227,6 +231,11 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         value(new.english_terms),
     );
     change("refine", old.refine != new.refine, value(new.refine));
+    change(
+        "compute",
+        old.compute != new.compute,
+        value(new.compute.as_str()),
+    );
     change(
         "words",
         old.words != new.words,
@@ -411,9 +420,11 @@ mod tests {
         std::fs::write(&path, "hotkey = \"F8\"\nfillers = false\n").unwrap();
         let old = Config::load(&path).unwrap();
         assert!(old.english_terms && old.words.is_empty() && !old.refine);
+        assert_eq!(old.compute, "");
         let new = Config {
             english_terms: false,
             refine: true,
+            compute: "card|0000:01:00.0|ab|RTX".into(),
             words: vec![word("Vercel", &["версель", "весел"]), word("a \"b\"", &[])],
             ..old.clone()
         };

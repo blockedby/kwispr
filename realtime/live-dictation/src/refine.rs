@@ -13,6 +13,7 @@ use std::{
 
 use speech_core::{
     Event, StreamingSession,
+    device::{self, Class},
     remote::{Engine, LoadError, RemoteSession},
 };
 
@@ -53,14 +54,14 @@ fn warm_up(session: &mut dyn StreamingSession) -> speech_core::Result<()> {
 }
 
 /// How long the live text waits for the better one. A graphics card takes under 0.2 s for
-/// 15 s of speech and 0.6 s for a minute, a processor about 1 s for 30 s; the rest is room
-/// for a busy machine.
-pub fn time_limit(samples: usize, accelerated: bool) -> Duration {
+/// 15 s of speech and 0.6 s for a minute. The graphics built into a processor (0.5 s for
+/// 15 s) and the processor itself (0.4 s) are a few times slower and share their power with
+/// everything else. The rest is room for a busy machine.
+pub fn time_limit(samples: usize, class: Option<Class>) -> Duration {
     let seconds = samples as f64 / f64::from(speech_core::SAMPLE_RATE);
-    let (base, per_second) = if accelerated {
-        (1.0, 0.05)
-    } else {
-        (2.0, 0.15)
+    let (base, per_second) = match class {
+        Some(Class::Card) => (1.0, 0.05),
+        _ => (2.0, 0.15),
     };
     Duration::from_secs_f64(base + per_second * seconds)
 }
@@ -105,7 +106,7 @@ pub enum State {
     #[default]
     Off,
     Loading,
-    Ready,
+    Ready(Option<device::Info>),
     Failed(String),
 }
 
@@ -142,7 +143,7 @@ pub fn loader(engine: Engine) -> Loader {
         log::info!(
             "second pass ready in {} ms on {}",
             started.elapsed().as_millis(),
-            session.device
+            session.device.as_ref().map_or("?", |d| &d.name)
         );
         Ok(Box::new(session) as Box<dyn StreamingSession>)
     })
@@ -172,8 +173,9 @@ impl<O: FnMut(Output)> Worker<O> {
         (self.output)(Output::State(State::Loading));
         let state = match (self.load)(spec) {
             Ok(session) => {
+                let device = session.device().cloned();
                 self.session = Some(session);
-                State::Ready
+                State::Ready(device)
             }
             Err(error) => {
                 log::warn!("second pass: {error}");
@@ -204,8 +206,11 @@ impl<O: FnMut(Output)> Worker<O> {
     fn handle(&mut self, command: Command, latest: &AtomicU64) {
         match command {
             Command::Use(spec) => {
-                if spec == self.spec && self.session.is_some() {
-                    (self.output)(Output::State(State::Ready));
+                if spec == self.spec
+                    && let Some(session) = &self.session
+                {
+                    let device = session.device().cloned();
+                    (self.output)(Output::State(State::Ready(device)));
                     return;
                 }
                 // Its memory is freed before anything else is asked for.
@@ -293,9 +298,11 @@ mod tests {
 
     #[test]
     fn the_limit_grows_with_the_phrase_and_without_a_graphics_card() {
-        let seconds = |s: usize, fast| time_limit(s * 16_000, fast).as_secs_f64();
-        assert_eq!((seconds(0, true), seconds(30, true)), (1.0, 2.5));
-        assert_eq!((seconds(0, false), seconds(30, false)), (2.0, 6.5));
+        let limit = |s: usize, class| time_limit(s * 16_000, class).as_secs_f64();
+        let card = |s| limit(s, Some(Class::Card));
+        let processor = |s| limit(s, Some(Class::Processor));
+        assert_eq!((card(0), card(30)), (1.0, 2.5));
+        assert_eq!((processor(0), processor(30)), (2.0, 6.5));
     }
 
     /// Says how many samples it was given, or fails as told.
@@ -338,6 +345,7 @@ mod tests {
                 language: String::new(),
                 live: false,
                 memory_mib: 0,
+                device: String::new(),
             }),
         }
     }
@@ -379,9 +387,9 @@ mod tests {
         refiner.refine(1, vec![0.0; 10]);
         expect(&said, &["1 Err(\"the second model is not loaded\")"]);
         refiner.keep(Some(spec("full")));
-        expect(&said, &["Loading", "Ready"]);
+        expect(&said, &["Loading", "Ready(None)"]);
         refiner.keep(Some(spec("full")));
-        expect(&said, &["Ready"]);
+        expect(&said, &["Ready(None)"]);
         // Each recording is heard by itself.
         refiner.refine(2, vec![0.0; 320]);
         refiner.refine(3, vec![0.0; 160]);
@@ -408,14 +416,14 @@ mod tests {
             &["Loading", "Failed(\"Для уточнения не хватает памяти\")"],
         );
         refiner.keep(Some(spec("full")));
-        expect(&said, &["Loading", "Ready"]);
+        expect(&said, &["Loading", "Ready(None)"]);
         refiner.refine(1, vec![0.0; 10]);
         expect(
             &said,
             &[
                 "1 Err(\"inference: the engine stopped\")",
                 "Loading",
-                "Ready",
+                "Ready(None)",
             ],
         );
         refiner.refine(2, vec![0.0; 10]);

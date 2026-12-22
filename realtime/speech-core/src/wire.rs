@@ -46,13 +46,15 @@ pub struct Load {
     pub live: bool,
     /// Device memory the model is expected to take, in MiB; 0 skips the check.
     pub memory_mib: u32,
+    /// The wanted device, as [`crate::device::Choice::encode`] writes it.
+    pub device: String,
 }
 
 impl Load {
     pub fn encode(&self) -> Vec<u8> {
         format!(
-            "{}\0{}\0{}\0{}",
-            self.model, self.language, self.live as u8, self.memory_mib
+            "{}\0{}\0{}\0{}\0{}",
+            self.model, self.language, self.live as u8, self.memory_mib, self.device
         )
         .into_bytes()
     }
@@ -65,6 +67,7 @@ impl Load {
             language: fields.next()?.into(),
             live: fields.next()? == "1",
             memory_mib: fields.next()?.parse().ok()?,
+            device: fields.next().unwrap_or_default().into(),
         })
     }
 }
@@ -167,6 +170,7 @@ mod tests {
             language: "ru-RU".into(),
             live: true,
             memory_mib: 900,
+            device: "cpu".into(),
         };
         assert_eq!(Load::decode(&load.encode()), Some(load));
         assert_eq!(decode_samples(&encode_samples(&[0.5, -1.])), [0.5, -1.]);

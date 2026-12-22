@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod autostart;
 mod clipboard;
+mod compute;
 mod config;
 mod control;
 mod devices;
