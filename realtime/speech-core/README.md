@@ -22,6 +22,12 @@ when, with a diarization GGUF such as Nemotron-3-Diarization: up to 8 speakers. 
 in pieces and is not kept, so there is no length limit and speaker ids hold for the whole
 recording. `finish` returns the `Turn`s; the model takes no speaker count.
 
+Measured with `../scripts/speaker-bench.py` (Nemotron-3-Diarization Q8_0, words from the full
+GigaAM-v4): on three hand-corrected videos of three speakers from `leshinsky/ru-youtube-diarization`,
+97.4 % (used for checking choices), 97.7 % and 87.5 % of words went to the right speaker, part of
+the last figure being errors in the annotation. An hour takes 13 s on an RTX 3080 Ti (707 MiB of
+its memory at most) and 73 s on the integrated AMD card or on 4 CPU threads.
+
 ## Build and test
 
 It is a member of the `realtime/` workspace; from there:

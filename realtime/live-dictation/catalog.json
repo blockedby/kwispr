@@ -500,7 +500,7 @@
    "kind": "gguf",
    "description": "Отмечает, кто говорит, в записях до 8 человек. Сама текст не распознаёт.",
    "languages": "не зависит от языка",
-   "memory_mib": 800,
+   "memory_mib": 710,
    "revision": "dfb4385f5adcd8a108821404b787dbf3835b4590",
    "urls": [
     "https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf/resolve/dfb4385f5adcd8a108821404b787dbf3835b4590/Nemotron-3-Diarization-Q8_0.gguf"

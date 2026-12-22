@@ -292,4 +292,50 @@ mod tests {
         let said = words(&[(60_100, 60_400)]);
         assert_eq!(assign(&said, &lone, Some(1)).words, [Some(1)]);
     }
+
+    /// The matching step of `scripts/speaker-bench.py`, on the files it leaves in a folder.
+    #[test]
+    #[ignore = "needs the recordings and results of scripts/speaker-bench.py"]
+    fn speaker_bench() {
+        let folder = std::env::var("KWISPR_SPEAKER_BENCH").expect("the bench folder");
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let Some(stem) = path.to_str().and_then(|p| p.strip_suffix(".words.tsv")) else {
+                continue;
+            };
+            let read = |name: String| std::fs::read_to_string(name).unwrap();
+            let number = |field: &str| field.parse::<u64>().unwrap();
+            let turns: Vec<Turn> = read(format!("{stem}.turns.tsv"))
+                .lines()
+                .map(|line| {
+                    let f: Vec<&str> = line.split('\t').collect();
+                    turn(number(f[0]) as u32, number(f[1]), number(f[2]))
+                })
+                .collect();
+            let words: Vec<Word> = read(format!("{stem}.words.tsv"))
+                .lines()
+                .map(|line| {
+                    let f: Vec<&str> = line.splitn(3, '\t').collect();
+                    Word {
+                        start_ms: number(f[0]),
+                        end_ms: number(f[1]),
+                        text: f[2].into(),
+                    }
+                })
+                .collect();
+            let speakers = assign(&words, &turns, None);
+            let ids: Vec<String> = (speakers.ids.iter().enumerate())
+                .map(|(n, id)| format!("{}:{id}", n + 1))
+                .collect();
+            let mut out = ids.join(" ") + "\n";
+            for (word, speaker) in words.iter().zip(&speakers.words) {
+                let number = speaker.map(|s| s.to_string()).unwrap_or_default();
+                out += &format!(
+                    "{}\t{}\t{number}\t{}\n",
+                    word.start_ms, word.end_ms, word.text
+                );
+            }
+            std::fs::write(format!("{stem}.said.tsv"), out).unwrap();
+        }
+    }
 }
