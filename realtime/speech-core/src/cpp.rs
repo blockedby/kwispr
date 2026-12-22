@@ -10,6 +10,7 @@ use transcribe_cpp::{
 
 use crate::{
     device::{self, Choice, Class},
+    pieces,
     remote::LoadError,
     wire, Error, Event, Result, SegmentId, StreamingSession, Transcript, SAMPLE_RATE,
 };
@@ -18,35 +19,11 @@ use crate::{
 /// far-field speech reaches only -66 dBFS, so this stops dead input and not soft voices.
 const QUIET_ENERGY: f32 = 0.000_000_063;
 const WINDOW: usize = SAMPLE_RATE as usize / 10;
-/// How far back from a model's limit a quiet place to cut is looked for.
-const SEEK: usize = 5 * SAMPLE_RATE as usize;
-
 /// Recordings without anything above the noise floor make some models invent text.
 fn silent(samples: &[f32]) -> bool {
     samples
         .chunks(WINDOW)
         .all(|w| w.iter().map(|s| s * s).sum::<f32>() < QUIET_ENERGY * w.len() as f32)
-}
-
-/// Splits audio longer than `limit` samples at the quietest window before each boundary.
-pub fn pieces(samples: &[f32], limit: usize) -> Vec<&[f32]> {
-    let mut rest = samples;
-    let mut pieces = Vec::new();
-    while limit > 0 && rest.len() > limit {
-        let from = limit.saturating_sub(SEEK.min(limit / 2));
-        let energy = |at: &usize| {
-            let window = &rest[*at..(*at + WINDOW).min(limit)];
-            window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32
-        };
-        let cut = (from..limit)
-            .step_by(WINDOW)
-            .min_by(|a, b| energy(a).total_cmp(&energy(b)))
-            .map_or(limit, |at| (at + WINDOW / 2).min(limit));
-        pieces.push(&rest[..cut]);
-        rest = &rest[cut..];
-    }
-    pieces.push(rest);
-    pieces
 }
 
 /// CPU threads of a model on a GPU and of one on the processor; `KWISPR_ENGINE_THREADS`

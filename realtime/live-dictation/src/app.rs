@@ -23,7 +23,7 @@ use crate::{
     config::{self, Config, Mode, PasteMethod},
     control,
     devices::{self, Device},
-    hotkey,
+    hotkey, http,
     models::{
         self, Library, Report,
         catalog::{Catalog, DEFAULT, Kind, REFINER},
@@ -34,6 +34,7 @@ use crate::{
     paste::Paster,
     recognizer::{Output, Recognizer, Text, loader},
     refine::{self, Refiner},
+    service::Service,
     settings::{self, Settings},
     state::{Activity, Effect, Input, Machine},
     theme, tray,
@@ -136,6 +137,9 @@ struct Dictation {
     sender: Sender,
     recognizer: Recognizer,
     refiner: Refiner,
+    /// Recognition for other programs, and the switch that opens it.
+    service: Service,
+    access: http::Access,
     /// The second model that was last asked to be in memory.
     refine_spec: Option<models::Spec>,
     refine_state: refine::State,
@@ -243,6 +247,7 @@ impl Dictation {
         }
         self.place();
         self.keep_refiner();
+        self.share();
         if idle
             && !self.capturing
             && let Some(spec) = self.requested_hotkey.take()
@@ -267,6 +272,15 @@ impl Dictation {
                 self.window.set(None);
             }
         }
+    }
+
+    /// Keeps the service for other programs in step: it waits while something is being
+    /// dictated or a model of the app is loading.
+    fn share(&mut self) {
+        let busy = !self.machine.is_idle() || self.loading.is_some();
+        self.service.follow(&self.options.active, busy);
+        let wanted = &self.options.wanted;
+        self.access.keep(wanted.api, wanted.api_port, &self.service);
     }
 
     /// Moves the GGUF model to the newly chosen device. The second pass follows by itself:
@@ -471,6 +485,7 @@ impl Dictation {
             show_models: self.show_models,
             refine: self.refine_state.clone(),
             compute: self.compute.clone(),
+            api_error: self.access.error(),
             runs_on: self.runs_on.clone(),
         }
     }
@@ -657,6 +672,7 @@ impl Dictation {
         }
         self.reload();
         self.library.refresh();
+        self.access.retry();
         self.autostart = autostart::enabled();
         self.refresh_devices(cx);
         self.refresh_compute();
@@ -731,6 +747,8 @@ impl Dictation {
             return;
         };
         let spec = models::spec(&self.options.active, &self.library.store, model);
+        // Dictation's model gets the memory first.
+        self.service.release();
         self.recognizer.switch(spec);
     }
 
@@ -1275,6 +1293,11 @@ pub fn run(
         let _ = sender.unbounded_send(Event::ShowSettings);
     }
     let show_models = u64::from(startup.is_none());
+    let service = Service::new(
+        config.clone(),
+        Catalog::load(),
+        loader(config.engine(), config.ort_library.clone()),
+    );
 
     let (paster, jobs) = mpsc::channel::<(u64, String, PasteMethod)>();
     let results = sender.clone();
@@ -1322,6 +1345,8 @@ pub fn run(
                 sender,
                 recognizer,
                 refiner,
+                service,
+                access: Default::default(),
                 refine_spec: None,
                 refine_state: Default::default(),
                 compute: None,
@@ -1364,6 +1389,7 @@ pub fn run(
                 shown: 0,
             };
             dictation.refresh_compute();
+            dictation.share();
             dictation.overlay.warm_up(cx);
             let warmed = cx.background_executor().timer(WARM_UP);
             cx.spawn(async move |cx| {

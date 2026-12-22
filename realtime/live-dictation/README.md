@@ -171,6 +171,41 @@ The text fields are the app's own (GPUI has none): typing in any layout, composi
 Ctrl+A/C/X/V, Shift+Insert, word jumps with Ctrl; no undo, no double-click word selection
 and no context menu.
 
+## Access for other programs
+
+The switch «Доступ для других программ» (off by default) opens an OpenAI-compatible API at
+`http://127.0.0.1:19660/v1`, on this computer only. It applies at once. `api_port` in the
+config file changes the port.
+
+```bash
+curl http://127.0.0.1:19660/v1/audio/transcriptions -F file=@speech.ogg -F response_format=text
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:19660/v1", api_key="local")  # the key is not checked
+with open("speech.wav", "rb") as audio:
+    print(client.audio.transcriptions.create(model="whisper-1", file=audio).text)
+```
+
+| Request | Answer |
+|---|---|
+| `POST /v1/audio/transcriptions` | multipart `file`; optional `model`, `language`, `response_format` (`json`, `text`). Other fields, `prompt` among them, are ignored; streaming is refused |
+| `GET /v1/models` | the installed models, the default first |
+| `GET /health` | `{"status":"ok"}` |
+
+- The default model is the full GigaAM-v4 when installed, otherwise the one chosen in the app.
+  `whisper-1`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `default` mean it too. Nothing
+  is ever downloaded for a request.
+- The text gets the same cleanup and words as a dictation.
+- 16-bit WAV is read directly; other formats need `ffmpeg`. A recording is at most 30 minutes
+  and a request 100 MB. A long one is recognized in pieces cut at quiet places.
+- Dictation goes first: requests wait while one runs. The service keeps a model of its own,
+  unloaded after 5 idle minutes. Four requests at once; the next gets `429`.
+- Web pages are refused (`Origin`, `Host`, no CORS headers). There is no key: any program or
+  user of this computer can connect. Neither audio nor text is kept or logged.
+
 ## Configuration
 
 For developers; the app never shows it to users. `~/.config/kwispr/live.toml`, or

@@ -1,0 +1,149 @@
+use std::{path::PathBuf, sync::mpsc};
+
+use speech_core::{SegmentId, Transcript};
+
+use super::*;
+
+/// Says how many samples it was given, one final per run.
+pub struct Fake {
+    heard: usize,
+    live: bool,
+}
+
+impl StreamingSession for Fake {
+    fn push(&mut self, samples: &[f32]) -> speech_core::Result<Vec<Event>> {
+        self.heard += samples.len();
+        Ok(Vec::new())
+    }
+    fn finish(&mut self) -> speech_core::Result<Vec<Event>> {
+        Ok(vec![Event::Final(Transcript {
+            segment: SegmentId {
+                generation: 1,
+                index: 0,
+            },
+            start_ms: 0,
+            end_ms: 0,
+            text: self.heard.to_string(),
+            stable_len: 0,
+            words: Vec::new(),
+        })])
+    }
+    fn reset(&mut self) {
+        self.heard = 0;
+    }
+    fn live(&self) -> bool {
+        self.live
+    }
+}
+
+pub struct Rig {
+    pub service: Service,
+    pub loads: mpsc::Receiver<Spec>,
+    pub directory: PathBuf,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+/// A service with the live GigaAM-v4 "installed" as empty files and a fake engine.
+pub fn rig(name: &str, idle: Duration) -> Rig {
+    let directory =
+        std::env::temp_dir().join(format!("kwispr-service-{}-{name}", std::process::id()));
+    let catalog = Catalog::bundled();
+    let config = Config {
+        model_directory: directory.join("model"),
+        models_directory: directory.join("models"),
+        ..Config::default()
+    };
+    std::fs::create_dir_all(&config.model_directory).unwrap();
+    for part in &catalog.get(crate::models::catalog::DEFAULT).unwrap().parts {
+        std::fs::write(config.model_directory.join(&part.name), "").unwrap();
+    }
+    let (sender, loads) = mpsc::channel();
+    let load: Loader = Arc::new(move |spec: &Spec| {
+        let _ = sender.send(spec.clone());
+        let live = matches!(spec.source, Source::Gigaam(_));
+        Ok(Box::new(Fake { heard: 0, live }) as Box<dyn StreamingSession>)
+    });
+    Rig {
+        service: Service::with_idle(config, catalog, load, idle),
+        loads,
+        directory,
+    }
+}
+
+fn request(samples: usize, model: Option<&str>) -> Request {
+    Request {
+        samples: vec![0.0; samples],
+        model: model.map(str::to_owned),
+        language: None,
+    }
+}
+
+fn ask(service: &Service, request: Request) -> Result<Transcription, Error> {
+    service.admit()?.transcribe(request)
+}
+
+#[test]
+fn the_default_model_hears_the_whole_recording_and_is_kept() {
+    let rig = rig("default", IDLE);
+    for name in [None, Some("whisper-1")] {
+        let heard = ask(&rig.service, request(PIECE * 3 + 7, name)).unwrap();
+        assert_eq!(heard.text, (PIECE * 3 + 7).to_string());
+        assert_eq!(heard.model, "gigaam-v4");
+    }
+    assert_eq!(rig.loads.try_iter().count(), 1);
+}
+
+#[test]
+fn an_unknown_or_absent_model_is_refused_and_nothing_loads() {
+    let rig = rig("refused", IDLE);
+    assert_eq!(
+        ask(&rig.service, request(10, Some("nope"))),
+        Err(Error::UnknownModel("nope".into()))
+    );
+    assert_eq!(
+        ask(&rig.service, request(10, Some(REFINER))),
+        Err(Error::NotInstalled(REFINER.into()))
+    );
+    let english = Request {
+        language: Some("en".into()),
+        ..request(10, None)
+    };
+    assert!(matches!(
+        ask(&rig.service, english),
+        Err(Error::Language(_))
+    ));
+    assert_eq!(rig.loads.try_iter().count(), 0);
+    let ids: Vec<_> = rig.service.models().into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, ["gigaam-v4"]);
+}
+
+#[test]
+fn the_queue_has_a_limit() {
+    let rig = rig("queue", IDLE);
+    let places: Vec<_> = (0..PLACES).map(|_| rig.service.admit().unwrap()).collect();
+    assert!(matches!(rig.service.admit(), Err(Error::Busy)));
+    drop(places);
+    assert!(rig.service.admit().is_ok());
+}
+
+#[test]
+fn a_dictation_goes_first_and_an_idle_model_is_unloaded() {
+    let rig = rig("dictation", Duration::from_millis(100));
+    let config = rig.service.settings().0;
+    rig.service.follow(&config, true);
+    let service = rig.service.clone();
+    let asked = std::thread::spawn(move || ask(&service, request(10, None)));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!asked.is_finished());
+    assert_eq!(rig.loads.try_iter().count(), 0);
+    rig.service.follow(&config, false);
+    assert!(asked.join().unwrap().is_ok());
+    std::thread::sleep(Duration::from_millis(600));
+    ask(&rig.service, request(10, None)).unwrap();
+    assert_eq!(rig.loads.try_iter().count(), 2);
+}

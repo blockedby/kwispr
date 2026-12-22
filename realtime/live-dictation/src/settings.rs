@@ -111,6 +111,8 @@ pub struct State {
     pub compute: Option<Option<Vec<device::Info>>>,
     /// Where the GGUF model in use runs.
     pub runs_on: Option<device::Info>,
+    /// Why other programs cannot connect although the switch is on.
+    pub api_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,7 +393,7 @@ impl Settings {
     /// main content is little more than a window high, so its two ends are
     /// enough; the models list is scrolled to the row.
     fn scroll_to_focused(&self, window: &Window, cx: &App) {
-        const LOWER: [&str; 10] = [
+        const LOWER: [&str; 11] = [
             "refine",
             "download-gigaam",
             "pause-gigaam",
@@ -401,6 +403,7 @@ impl Settings {
             "terms",
             "words-open",
             "autostart",
+            "api",
             "change-model",
         ];
         let focused = self.focus.iter().find(|(_, h)| h.is_focused(window));

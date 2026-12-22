@@ -254,7 +254,7 @@ struct Worker<O> {
 
 /// Gives the freed pages of a dropped model back to the system; the allocator keeps
 /// them otherwise.
-fn release_memory() {
+pub(crate) fn release_memory() {
     // SAFETY: no arguments to get wrong; it only trims the heap.
     unsafe { libc::malloc_trim(0) };
 }

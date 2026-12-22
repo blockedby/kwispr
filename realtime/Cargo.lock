@@ -2939,6 +2939,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "httparse",
  "ksni",
  "libc",
  "log",

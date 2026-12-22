@@ -71,6 +71,9 @@ pub struct Config {
     pub compute: String,
     /// PCI device id for the overlay, such as "0x2208"; empty lets GPUI choose.
     pub gpu_id: String,
+    /// Other programs on this computer may recognize speech over HTTP.
+    pub api: bool,
+    pub api_port: u16,
     /// The user's own words; they apply whether or not the builtin terms do.
     pub words: Vec<OwnWord>,
 }
@@ -115,6 +118,8 @@ impl Default for Config {
             refine: false,
             compute: String::new(),
             gpu_id: String::new(),
+            api: false,
+            api_port: 19660,
             words: Vec::new(),
         }
     }
@@ -142,6 +147,9 @@ impl Config {
         }
         if config.stop_delay_ms > 5000 {
             return Err("stop_delay_ms must be at most 5000".into());
+        }
+        if config.api_port == 0 {
+            return Err("api_port must not be 0".into());
         }
         Ok(config)
     }
@@ -231,6 +239,7 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         value(new.english_terms),
     );
     change("refine", old.refine != new.refine, value(new.refine));
+    change("api", old.api != new.api, value(new.api));
     change(
         "compute",
         old.compute != new.compute,
@@ -421,9 +430,11 @@ mod tests {
         let old = Config::load(&path).unwrap();
         assert!(old.english_terms && old.words.is_empty() && !old.refine);
         assert_eq!(old.compute, "");
+        assert_eq!((old.api, old.api_port), (false, 19660));
         let new = Config {
             english_terms: false,
             refine: true,
+            api: true,
             compute: "card|0000:01:00.0|ab|RTX".into(),
             words: vec![word("Vercel", &["версель", "весел"]), word("a \"b\"", &[])],
             ..old.clone()

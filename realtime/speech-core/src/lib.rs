@@ -18,6 +18,9 @@ use std::path::PathBuf;
 /// The only input rate sessions accept.
 pub const SAMPLE_RATE: u32 = 16_000;
 
+/// The stretch whose loudness is compared when looking for a place to cut: 100 ms.
+const CUT_WINDOW: usize = SAMPLE_RATE as usize / 10;
+
 /// Approximate interval of one emitted word, derived from token emission frames.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Word {
@@ -96,6 +99,30 @@ pub trait StreamingSession: Send {
     fn device(&self) -> Option<&device::Info> {
         None
     }
+}
+
+/// How far back from a limit a quiet place to cut is looked for.
+const SEEK: usize = 5 * SAMPLE_RATE as usize;
+
+/// Splits audio longer than `limit` samples at the quietest window before each boundary.
+pub fn pieces(samples: &[f32], limit: usize) -> Vec<&[f32]> {
+    let mut rest = samples;
+    let mut pieces = Vec::new();
+    while limit > 0 && rest.len() > limit {
+        let from = limit.saturating_sub(SEEK.min(limit / 2));
+        let energy = |at: &usize| {
+            let window = &rest[*at..(*at + CUT_WINDOW).min(limit)];
+            window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32
+        };
+        let cut = (from..limit)
+            .step_by(CUT_WINDOW)
+            .min_by(|a, b| energy(a).total_cmp(&energy(b)))
+            .map_or(limit, |at| (at + CUT_WINDOW / 2).min(limit));
+        pieces.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    pieces.push(rest);
+    pieces
 }
 
 /// Where inference runs. CUDA needs the `cuda` cargo feature.

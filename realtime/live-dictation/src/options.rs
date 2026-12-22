@@ -17,6 +17,8 @@ pub enum Change {
     Profanity(Profanity),
     EnglishTerms(bool),
     Refine(bool),
+    /// Recognition for other programs.
+    Api(bool),
     /// Where GGUF models run.
     Compute(String),
     /// The whole list of the user's words.
@@ -36,6 +38,7 @@ impl Change {
             Self::Profanity(value) => config.profanity = value,
             Self::EnglishTerms(value) => config.english_terms = value,
             Self::Refine(value) => config.refine = value,
+            Self::Api(value) => config.api = value,
             Self::Compute(value) => config.compute = value,
             Self::Words(value) => config.words = value,
             Self::Model(value) => config.model = value,
