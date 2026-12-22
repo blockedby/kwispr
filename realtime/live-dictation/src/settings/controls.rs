@@ -2,10 +2,8 @@
 //! that can be clicked is a tab stop, and Space or Enter click it.
 
 use super::*;
-use crate::http;
 use gpui::{
-    ClipboardItem, ElementId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, anchored, canvas,
-    deferred, fill,
+    ElementId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, anchored, canvas, deferred, fill,
 };
 
 const TOP_CARD: f32 = 152.;
@@ -620,42 +618,46 @@ impl Settings {
     fn start_card(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let on = self.state.autostart;
         let switch = self.switch("autostart", on, colors, cx, Event::Autostart);
-        let api = self.state.config.api;
-        let share = self.switch("api", api, colors, cx, |on| Event::Change(Change::Api(on)));
-        let mut card = card(colors, "ЗАПУСК")
+        // What is open, at a glance.
+        let config = &self.state.config;
+        let busy = config.api && self.state.api_error.is_some()
+            || config.mcp && self.state.mcp_error.is_some();
+        let (state, on) = match (config.api, config.mcp) {
+            _ if busy => ("Не работает", true),
+            (true, true) if config.api_lan => ("Сеть и MCP", true),
+            (true, true) => ("URL и MCP", true),
+            (true, false) if config.api_lan => ("URL в сети", true),
+            (true, false) => ("URL", true),
+            (false, true) => ("MCP", true),
+            (false, false) => ("Выключен", false),
+        };
+        let access = self
+            .pressable("access-open", colors, cx, |this, window, cx| {
+                this.show_page(Some(Sub::Access), window, cx)
+            })
+            .h(px(36.))
+            .px(px(12.))
+            .rounded(px(18.))
+            .bg(colors.raised)
+            .hover(move |style| style.text_color(colors.accent_text))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(on, |d| {
+                let dot = if busy {
+                    colors.accent_text
+                } else {
+                    colors.coral
+                };
+                d.child(div().size(px(8.)).rounded(px(4.)).bg(dot))
+            })
+            .child(div().whitespace_nowrap().child(state))
+            .child(div().text_color(colors.muted).child("›"));
+        card(colors, "ЗАПУСК")
             .child(line("Запускать при входе", switch))
-            .child(line("Доступ для других программ", share));
-        if let Some(error) = self.state.api_error.clone().filter(|_| api) {
-            card = card.child(small(colors.accent_text, error));
-        } else if api {
-            let url = http::url(self.state.config.api_port);
-            let text = url.clone();
-            let copy = self
-                .pressable("api-copy", colors, cx, move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-                })
-                .h(px(32.))
-                .px(px(12.))
-                .rounded(px(16.))
-                .bg(colors.raised)
-                .hover(move |style| style.text_color(colors.accent_text))
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .child("Копировать");
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(small(colors.muted, url))
-                    .child(copy),
-            );
-        }
-        card
+            .child(line("Доступ для программ", access))
     }
 
     pub(super) fn groups(

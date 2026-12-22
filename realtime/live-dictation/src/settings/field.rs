@@ -32,6 +32,8 @@ pub(super) struct Field {
     /// How far a long text is pushed to the left to keep the caret in sight.
     scroll: Pixels,
     selecting: bool,
+    /// Takes digits only, this many at most.
+    digits: Option<usize>,
 }
 
 impl Field {
@@ -47,7 +49,13 @@ impl Field {
             bounds: None,
             scroll: px(0.),
             selecting: false,
+            digits: None,
         }
+    }
+
+    pub(super) fn digits(mut self, limit: usize) -> Self {
+        self.digits = Some(limit);
+        self
     }
 
     pub(super) fn text(&self) -> &str {
@@ -310,7 +318,27 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let put = self.splice(range, text);
+        let text = match self.digits {
+            Some(limit) => {
+                let replaced = range
+                    .as_ref()
+                    .map(|r| self.range_from_utf16(r))
+                    .or(self.marked.clone())
+                    .unwrap_or_else(|| self.selected.clone());
+                let room = limit.saturating_sub(self.content.len() - replaced.len());
+                let kept: String = (text.chars())
+                    .filter(char::is_ascii_digit)
+                    .take(room)
+                    .collect();
+                // A letter typed over a selection leaves it alone.
+                if kept.is_empty() && !text.is_empty() {
+                    return;
+                }
+                kept
+            }
+            None => text.to_owned(),
+        };
+        let put = self.splice(range, &text);
         self.selected = put.end..put.end;
         self.reversed = false;
         self.marked = None;
