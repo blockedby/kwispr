@@ -206,6 +206,47 @@ with open("speech.wav", "rb") as audio:
 - Web pages are refused (`Origin`, `Host`, no CORS headers). There is no key: any program or
   user of this computer can connect. Neither audio nor text is kept or logged.
 
+## For AI agents (MCP)
+
+`kwispr-live mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on
+stdin and stdout, so that Claude Code, Codex, T3 Code and other agents can turn audio files
+into text. It is a client of the API above: the app must be running with «Доступ для других
+программ» on. It needs no display, loads no model, logs nothing and never starts the app or
+touches the microphone.
+
+Claude Code:
+
+```bash
+claude mcp add --scope user kwispr -- ~/.local/share/kwispr-live/bin/kwispr-live mcp
+```
+
+Other clients, in their JSON config (write the full path, `~` is usually not expanded):
+
+```json
+{
+  "mcpServers": {
+    "kwispr": {
+      "command": "/home/YOU/.local/share/kwispr-live/bin/kwispr-live",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+| Tool | Does |
+|---|---|
+| `transcribe_audio` | `path` (absolute), optional `model` and `language`; returns the text |
+| `list_models` | the installed models and the default |
+
+- With `ffmpeg` a file of any length and size, video included, is decoded and sent in
+  5-minute parts cut at quiet places; without it only 16-bit WAV up to 30 minutes and 100 MB
+  is taken. A damaged file is refused or its transcript carries a warning.
+- A long file takes minutes. Progress is reported to clients that ask for it; a client with a
+  short tool timeout (`tool_timeout_sec` in Codex) may need a longer one.
+- The protocol revisions 2024-11-05 to 2025-11-25 (with `initialize`) and 2026-07-28 are
+  served.
+- `kwispr-live --config FILE mcp` takes the port from another config file.
+
 ## Configuration
 
 For developers; the app never shows it to users. `~/.config/kwispr/live.toml`, or
