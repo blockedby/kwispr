@@ -12,8 +12,6 @@ use crate::{
 use gpui::{ElementId, linear_color_stop, linear_gradient};
 use speech_core::device;
 
-const BUTTON: f32 = 34.;
-
 /// Words for the two kinds of model.
 pub(super) fn trait_of(live: bool) -> &'static str {
     if live {
@@ -136,7 +134,7 @@ impl Settings {
     ) -> gpui::Stateful<gpui::Div> {
         let button = self
             .pressable(id, colors, cx, click)
-            .h(px(BUTTON + 4.))
+            .h(px(BUTTON_HEIGHT))
             .flex_shrink_0()
             .px(px(14.))
             .rounded(px(19.))
@@ -227,8 +225,8 @@ impl Settings {
         if active {
             return area.child(
                 div()
-                    .h(px(BUTTON))
-                    .px(px(12.))
+                    .h(px(BUTTON_HEIGHT))
+                    .pl(px(12.))
                     .flex()
                     .items_center()
                     .gap(px(7.))
@@ -411,7 +409,7 @@ impl Settings {
             .child(
                 // The actions share the last line, so a long description has the width.
                 div()
-                    .min_h(px(BUTTON + 4.))
+                    .min_h(px(BUTTON_HEIGHT))
                     .flex()
                     .items_center()
                     .gap(px(12.))
@@ -654,6 +652,7 @@ impl Settings {
             .pt(px(8.))
             .border_t_1()
             .border_color(colors.raised)
+            .min_h(px(BUTTON_HEIGHT + 9.))
             .flex()
             .items_center()
             .gap(px(12.))
@@ -748,6 +747,7 @@ impl Settings {
             |this, window, cx| this.show_page(Some(Sub::Models), window, cx),
         );
         let model_line = div()
+            .min_h(px(BUTTON_HEIGHT))
             .flex()
             .items_center()
             .gap(px(12.))
@@ -947,6 +947,7 @@ impl Settings {
                 .pt(px(8.))
                 .border_t_1()
                 .border_color(colors.raised)
+                .min_h(px(BUTTON_HEIGHT + 9.))
                 .flex()
                 .items_center()
                 .gap(px(12.))
