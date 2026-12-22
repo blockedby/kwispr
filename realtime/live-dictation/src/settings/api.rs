@@ -146,14 +146,16 @@ impl Settings {
         } else {
             "Не настроено".into()
         };
-        let setup = self.button(
-            "api-open".into(),
-            "Настроить",
-            Look::Quiet,
-            colors,
-            cx,
-            |this, window, cx| this.show_page(Some(Sub::Api), window, cx),
-        );
+        let setup = self
+            .button(
+                "api-open".into(),
+                "Настроить",
+                Look::Quiet,
+                colors,
+                cx,
+                |this, window, cx| this.show_page(Some(Sub::Api), window, cx),
+            )
+            .mr(px(-QUIET_INSET));
         let choose =
             (!on && remote.configured() && remote::target(&remote.url).is_ok()).then(|| {
                 self.button(
