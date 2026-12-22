@@ -15,6 +15,33 @@ use speech_core::{create_session, gigaam, Device, ModelDescription};
 
 extern "C" {
     fn dup2(old: i32, new: i32) -> i32;
+    fn dlopen(name: *const std::ffi::c_char, flags: i32) -> *mut std::ffi::c_void;
+    fn dlsym(handle: *mut std::ffi::c_void, name: *const std::ffi::c_char)
+        -> *mut std::ffi::c_void;
+}
+
+/// Makes CUDA sleep while the card works. By default it spins on a processor core, which
+/// costs more of the processor than recognizing on it. Without the library the load fails
+/// later and says so.
+fn wait_asleep() {
+    const RTLD_NOW: i32 = 2;
+    const BLOCKING_SYNC: u32 = 4;
+    // SAFETY: NUL-terminated names; `cudaSetDeviceFlags` takes the flags and returns a
+    // status, and the runtime stays loaded for ONNX Runtime to share.
+    unsafe {
+        let runtime = dlopen(c"libcudart.so.13".as_ptr(), RTLD_NOW);
+        if runtime.is_null() {
+            return;
+        }
+        let set = dlsym(runtime, c"cudaSetDeviceFlags".as_ptr());
+        if !set.is_null() {
+            let set: extern "C" fn(u32) -> i32 = std::mem::transmute(set);
+            let status = set(BLOCKING_SYNC);
+            if status != 0 {
+                eprintln!("cudaSetDeviceFlags failed: {status}");
+            }
+        }
+    }
 }
 
 /// Keeps the reply pipe for ourselves and points fd 1 at stderr, so that a print inside a
@@ -29,6 +56,7 @@ fn take_stdout() -> io::Result<std::fs::File> {
 }
 
 fn load_gigaam(request: wire::LoadGigaam) -> speech_core::Result<Box<dyn StreamingSession>> {
+    wait_asleep();
     create_session(&ModelDescription {
         family: gigaam::FAMILY.into(),
         directory: request.directory.into(),
