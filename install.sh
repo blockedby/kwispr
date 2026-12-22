@@ -38,7 +38,8 @@ Options:
   --prefix PATH              Install prefix (default: ~/.local)
   --with-local-stt           Install the built offline STT runtime
   --without-local-stt        Install cloud/tray components only
-  --with-live                Install Kwispr Live, live dictation (long build)
+  --with-live                Install Kwispr Live, live dictation (long build),
+                             also from an X11 or non-KDE session
   --without-live             Do not install or update Kwispr Live
                              (default: install it on x86_64 with KDE Plasma 6.4+ on Wayland)
   --autostart                Start the KDE tray now when possible and at login
@@ -877,12 +878,10 @@ plan_live() {
     LIVE_SKIP_REASON="--without-live"
   elif [[ "$(uname -m)" != x86_64 ]]; then
     LIVE_SKIP_REASON="it needs an x86_64 computer"
-  elif [[ "$WITH_LIVE" == 1 ]]; then
-    LIVE_PLANNED=1
   elif ! kwin_has_live_protocols; then
     LIVE_SKIP_REASON="it needs KDE Plasma with KWin 6.4 or newer"
-  elif [[ -x "$LIVE_DIR/bin/kwispr-live" ]]; then
-    LIVE_PLANNED=1  # keep an installed copy current
+  elif [[ "$WITH_LIVE" == 1 || -x "$LIVE_DIR/bin/kwispr-live" ]]; then
+    LIVE_PLANNED=1  # asked for, or an installed copy to keep current
   elif [[ "${XDG_SESSION_TYPE:-}" == x11 ]]; then
     LIVE_SKIP_REASON="it needs a Wayland session, and this one is X11"
   elif [[ -n "${XDG_CURRENT_DESKTOP:-}" && "${XDG_CURRENT_DESKTOP:-}" != *KDE* ]]; then
@@ -1009,7 +1008,7 @@ write_install_metadata() {
   KWISPR_INSTALL_VERSION_FILE="$ROOT_DIR/VERSION" \
   KWISPR_INSTALL_PREFIX_VALUE="$PREFIX" \
   KWISPR_INSTALL_WITH_LOCAL_STT="$WITH_LOCAL_STT" \
-  KWISPR_INSTALL_WITH_LIVE="$WITH_LIVE" \
+  KWISPR_INSTALL_WITH_LIVE="${WITH_LIVE:-$([[ "$LIVE_PLANNED" == 1 ]] && echo 1 || true)}" \
   KWISPR_INSTALL_LOCAL_STT_AUTOSTART="$LOCAL_STT_AUTOSTART" \
   KWISPR_INSTALL_TRAY_AUTOSTART="$TRAY_AUTOSTART" \
   KWISPR_INSTALL_BUILD_BACKEND="$BUILD_BACKEND" \
@@ -1044,7 +1043,7 @@ data["options"] = {
     "keep_build_deps": env["KWISPR_INSTALL_KEEP_BUILD_DEPS"] == "1",
     "systemd_actions": env["KWISPR_INSTALL_SYSTEMD_ACTIONS"] == "1",
 }
-# Only an explicit choice is recorded; without one every update decides again.
+# true: asked for or installed; false: refused; absent: every update decides again.
 if env["KWISPR_INSTALL_WITH_LIVE"]:
     data["options"]["with_live"] = env["KWISPR_INSTALL_WITH_LIVE"] == "1"
 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1234,6 +1233,8 @@ command -v update-desktop-database >/dev/null 2>&1 \
 [[ -x "$BIN_DIR/kwispr" ]] || fail "Installed CLI validation failed"
 [[ -x "$BIN_DIR/kde-whisper" ]] || fail "Installed tray validation failed"
 [[ -f "$RUNTIME_ROOT/models/local-stt-catalog.json" ]] || fail "Installed catalog validation failed"
+# Recorded with the rest: a running Kwispr Live reads the choice during the build.
+plan_live
 if command -v python3 >/dev/null 2>&1; then
   write_install_metadata || fail "Could not write $INSTALL_METADATA"
 else
@@ -1241,7 +1242,6 @@ else
 fi
 [[ "$DEFER_RESTART" == 1 ]] || start_tray_in_graphical_session
 ok "Kwispr installed successfully"
-plan_live
 install_live
 
 printf '\n'

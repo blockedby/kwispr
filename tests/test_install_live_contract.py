@@ -7,10 +7,12 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -143,7 +145,13 @@ class LiveInstallTest(unittest.TestCase):
         version = (REPO_ROOT / "VERSION").read_text().strip()
         self.assertEqual(data["live"], {"status": "installed", "covered": True,
                                         "path": str(self.live), "version": version})
-        self.assertNotIn("with_live", data["options"])
+        # What Kwispr Live looks for before offering updates of this copy.
+        self.assertIs(data["options"]["with_live"], True)
+        args = updater.source_install_args(updater.load_installation(self.metadata))
+        self.assertIn("--with-live", args)
+        # Recorded or not, nothing is built where KWin cannot run it.
+        self.tool("kwin_wayland", "#!/bin/sh\necho 'kwin 6.3.6'\n")
+        self.assertNotIn("Building Kwispr Live", self.run_installer(args).stdout)
 
     def test_update_from_1_1_1_skips_live_on_an_incapable_machine(self) -> None:
         cases = {
@@ -169,6 +177,21 @@ class LiveInstallTest(unittest.TestCase):
         self.assertEqual(self.snapshot(before), before)
         self.assertEqual((self.live / "bin/kwispr-live").read_text(), "new app\n")
         self.assertEqual((self.live / "previous/bin/kwispr-live").read_text(), "old app\n")
+
+    def test_update_replaces_a_running_copy_without_stopping_it(self) -> None:
+        self.developer_copy()
+        program = self.live / "bin/kwispr-live"
+        shutil.copy(shutil.which("sleep"), program)
+        running = subprocess.Popen([str(program), "600"])
+        self.addCleanup(running.wait)
+        self.addCleanup(running.kill)
+        time.sleep(0.2)
+        result = self.run_installer(self.args_of_1_1_1())
+        self.assertIsNone(running.poll())
+        self.assertIn("left alone", result.stderr)
+        self.assertEqual(program.read_text(), "new app\n")
+        # Renamed over, not written into: the process still has the old file.
+        self.assertTrue(os.readlink(f"/proc/{running.pid}/exe").endswith(" (deleted)"))
 
     def test_failed_live_build_keeps_the_old_copy_and_every_setting(self) -> None:
         self.developer_copy()
