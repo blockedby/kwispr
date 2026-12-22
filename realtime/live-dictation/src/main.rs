@@ -30,6 +30,7 @@ mod settings;
 mod state;
 mod theme;
 mod tray;
+mod update;
 mod wav;
 mod words;
 

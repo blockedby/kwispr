@@ -203,6 +203,20 @@ The text fields are the app's own (GPUI has none): typing in any layout, composi
 Ctrl+A/C/X/V, Shift+Insert, word jumps with Ctrl; no undo, no double-click word selection
 and no context menu.
 
+## Updates
+
+A copy that belongs to an installed Kwispr is updated by Kwispr's own updater, `kwispr update`,
+as the KDE tray does it: the Arch package (`/usr/lib/kwispr/live`), or a source install whose
+`install.json` has `options.with_live` (`<prefix>/share/kwispr-live`). The app checks shortly
+after it starts and then daily, never during a dictation; `KWISPR_UPDATE_CHECK=0` in
+`~/.config/kwispr/config.env`, the tray's switch, turns that off. A newer version shows at the
+top of the settings window and in the tray menu. The update starts after a confirmation, a
+source one builds for 10–30 minutes, and at the end the app offers to restart. Any other copy,
+such as the one of `setup-dev.sh`, only shows its version.
+
+To try the interface without a real update, point `KWISPR_LIVE_UPDATER` at a script that stands
+in for `kwispr`.
+
 ## Access for other programs
 
 The page «Доступ для программ», opened from the «Запуск» card (which shows what is on), has two

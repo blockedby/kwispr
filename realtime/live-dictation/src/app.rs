@@ -38,6 +38,7 @@ use crate::{
     settings::{self, Settings},
     state::{Activity, Effect, Input, Machine},
     theme, tray,
+    update::{self, Checked, Step},
     words::Vocabulary,
 };
 
@@ -76,6 +77,16 @@ pub enum Event {
     /// Throw away a config file that cannot be read.
     ResetSettings,
     ShowSettings,
+    /// The window on its update page.
+    ShowUpdate,
+    /// Time for the daily look for a newer version.
+    UpdateTick,
+    UpdateChecked(Checked),
+    /// The user agreed to the offered version.
+    InstallUpdate,
+    UpdateStep(Step),
+    /// Start the installed program in place of this one.
+    Restart,
     /// Time to see whether the existing window really came forward.
     RaiseCheck,
     SettingsOpened,
@@ -198,6 +209,13 @@ struct Dictation {
     tried: Option<(u64, String)>,
     /// Grows with every change of the overlay, so that an old timer cannot hide it.
     shown: u64,
+    /// The installation to update; `None` for a copy no updater covers.
+    install: Option<update::Install>,
+    update: update::Status,
+    checking: bool,
+    /// Requests for the update page, and whether the latest window wish was one.
+    updates_asked: u64,
+    update_wanted: bool,
 }
 
 impl Dictation {
@@ -472,6 +490,7 @@ impl Dictation {
             activity,
             fillers: wanted.fillers,
             profanity: wanted.profanity,
+            update: self.update.menu_label(),
             models: self
                 .library
                 .catalog
@@ -525,6 +544,8 @@ impl Dictation {
             },
             runs_on: self.runs_on.clone(),
             note: self.note.clone(),
+            update: self.update.clone(),
+            update_asked: self.update_wanted.then_some(self.updates_asked),
         }
     }
 
@@ -726,6 +747,9 @@ impl Dictation {
         self.reload();
         self.library.refresh();
         self.access.retry();
+        if !update::checks_enabled() {
+            self.update.offer = None;
+        }
         self.autostart = autostart::enabled();
         self.refresh_devices(cx);
         self.refresh_compute();
@@ -1130,6 +1154,102 @@ impl Dictation {
         }
     }
 
+    /// Asks the updater in the background, unless the user turned checks off.
+    fn check_update(&mut self) {
+        if !update::checks_enabled() {
+            self.update.offer = None;
+            return;
+        }
+        let Some(install) = self.install.clone().filter(|_| !self.checking) else {
+            return;
+        };
+        self.checking = true;
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let _ = sender.unbounded_send(Event::UpdateChecked(update::check(&install)));
+        });
+    }
+
+    fn update_checked(&mut self, checked: Checked) {
+        self.checking = false;
+        match &checked {
+            Checked::Failed(why) => log::info!("update check failed: {why}"),
+            checked => log::info!("update check: {checked:?}"),
+        }
+        self.update.checked(checked, crate::VERSION);
+    }
+
+    fn install_update(&mut self) {
+        // The password dialog would take the text of a dictation.
+        if !self.machine.is_idle() {
+            return;
+        }
+        let Some(install) = self.install.clone() else {
+            return;
+        };
+        let cache = update::cache_dir();
+        if update::running_elsewhere(&cache) {
+            if !matches!(self.update.stage, update::Stage::Running { .. }) {
+                self.update.busy_elsewhere();
+            }
+            return;
+        }
+        let Some(offer) = self.update.start() else {
+            return;
+        };
+        log::info!("updating to {}", offer.version);
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            update::run(
+                &install,
+                &offer,
+                &cache,
+                update::systemd_run().as_deref(),
+                |step| {
+                    let _ = sender.unbounded_send(Event::UpdateStep(step));
+                },
+            );
+        });
+    }
+
+    fn update_step(&mut self, step: Step) {
+        let failed = matches!(step, Step::Done(Err(_)));
+        if let Step::Done(result) = &step {
+            log::info!("update finished: {result:?}");
+        }
+        self.update.step(step);
+        // The offer may be stale: another program may have updated the package.
+        if failed {
+            self.check_update();
+        }
+    }
+
+    /// Whether the app may give way to a new copy of itself.
+    fn restart(&mut self) -> bool {
+        if !self.machine.is_idle() {
+            return false;
+        }
+        let mut arguments: Vec<std::ffi::OsString> = Vec::new();
+        if self.path != Config::default_path() {
+            arguments.extend(["--config".into(), self.path.clone().into()]);
+        }
+        arguments.push("--settings".into());
+        let Some(install) = &self.install else {
+            return false;
+        };
+        match update::restart(install, &arguments, update::systemd_run().as_deref()) {
+            Ok(()) => true,
+            Err(error) => {
+                log::error!("restart: {error}");
+                self.update.fail(
+                    "Не получилось перезапустить. Выйдите из программы и запустите снова.",
+                    vec![error],
+                );
+                false
+            }
+        }
+    }
+
     fn event(&mut self, event: Event, cx: &mut AsyncApp) {
         match event {
             Event::Input(input) => self.input(input, cx),
@@ -1196,7 +1316,29 @@ impl Dictation {
             Event::RefreshDevices => self.refresh_devices(cx),
             Event::RefreshCompute => self.refresh_compute(),
             Event::Devices(devices) => self.devices = Some(devices),
-            Event::ShowSettings => self.show_settings(cx),
+            Event::ShowSettings => {
+                self.update_wanted = false;
+                self.show_settings(cx);
+            }
+            Event::ShowUpdate => {
+                self.update_wanted = true;
+                self.updates_asked += 1;
+                self.show_settings(cx);
+            }
+            Event::UpdateTick => {
+                let wait = if self.machine.is_idle() {
+                    self.check_update();
+                    update::NEXT_CHECK
+                } else {
+                    update::BUSY_WAIT
+                };
+                self.after(wait, Event::UpdateTick, cx);
+            }
+            Event::UpdateChecked(checked) => self.update_checked(checked),
+            Event::InstallUpdate => self.install_update(),
+            Event::UpdateStep(step) => self.update_step(step),
+            // Handled by the loop, which has to end.
+            Event::Restart => {}
             Event::RaiseCheck => self.check_raise(cx),
             Event::SettingsOpened => {}
             Event::SettingsActivated => {
@@ -1384,7 +1526,9 @@ pub fn run(
         profanity: config.profanity,
         models: Vec::new(),
         model: None,
+        update: None,
     };
+    let install = update::this_install();
     let tray = tray::spawn(sender.clone(), tray_view.clone());
     let file_error = file_error.as_deref().map(broken_file);
 
@@ -1448,13 +1592,32 @@ pub fn run(
                 key_down: false,
                 tried: None,
                 shown: 0,
+                update: update::Status {
+                    covered: install.is_some(),
+                    source: install.as_ref().is_some_and(|i| i.source),
+                    ..Default::default()
+                },
+                install,
+                checking: false,
+                updates_asked: 0,
+                update_wanted: false,
             };
             dictation.refresh_compute();
             dictation.share();
             dictation.overlay.warm_up(cx);
             let warmed = cx.background_executor().timer(WARM_UP);
+            let first_check = cx.background_executor().timer(update::FIRST_CHECK);
             cx.spawn(async move |cx| {
                 let server = server;
+                if dictation.install.is_some() {
+                    let sender = dictation.sender.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            first_check.await;
+                            let _ = sender.unbounded_send(Event::UpdateTick);
+                        })
+                        .detach();
+                }
                 let mut warmed = warmed.fuse();
                 loop {
                     let event = futures::select! {
@@ -1465,7 +1628,9 @@ pub fn run(
                         }
                     };
                     let Some(event) = event else { break };
-                    if matches!(event, Event::Quit) {
+                    if matches!(event, Event::Quit)
+                        || matches!(event, Event::Restart) && dictation.restart()
+                    {
                         break;
                     }
                     dictation.event(event, cx);
