@@ -6,12 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use text_cleanup::clean;
-
 use crate::{
     config::Config,
     models::{self, catalog::Catalog},
     recognizer::{Output, Recognizer, loader},
+    words::Vocabulary,
 };
 
 /// What `parec` delivers at once: 20 ms.
@@ -58,6 +57,7 @@ pub fn run(config: &Config, model: &str, files: &[String], full_speed: bool) -> 
         let _ = sender.send(output);
     });
     recognizer.switch(models::spec(config, &models::store_of(config), model));
+    let vocabulary = Vocabulary::new(config);
     let started = Instant::now();
     loop {
         match results.recv().map_err(|e| e.to_string())? {
@@ -85,7 +85,7 @@ pub fn run(config: &Config, model: &str, files: &[String], full_speed: bool) -> 
                 Output::Done { text, .. } => {
                     let raw = text.all();
                     println!("raw\t{raw}");
-                    println!("text\t{}", clean(&raw, &config.cleanup()));
+                    println!("text\t{}", vocabulary.apply(&raw));
                     eprintln!(
                         "{file}: audio {:.2} s, done {} ms after the last sample",
                         audio.len() as f64 / 16_000.0,

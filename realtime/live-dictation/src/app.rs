@@ -14,7 +14,6 @@ use std::{
 
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc::UnboundedSender};
 use gpui::{App, AsyncApp, QuitMode, WindowHandle};
-use text_cleanup::clean;
 
 use crate::{
     audio::{self, Capture},
@@ -35,6 +34,7 @@ use crate::{
     settings::{self, Settings},
     state::{Activity, Effect, Input, Machine},
     theme, tray,
+    words::Vocabulary,
 };
 
 pub enum Event {
@@ -116,6 +116,8 @@ struct Meter {
 
 struct Dictation {
     options: Options,
+    /// Built from the active settings.
+    vocabulary: Vocabulary,
     path: PathBuf,
     /// The text of the config file as last read or written.
     seen: String,
@@ -201,10 +203,9 @@ impl Dictation {
     }
 
     fn cleaned(&self, status: Status) -> View {
-        let cleanup = self.options.active.cleanup();
         View::text(
-            &clean(&self.text.confirmed(), &cleanup),
-            clean(&self.text.all(), &cleanup),
+            &self.vocabulary.apply(&self.text.confirmed()),
+            self.vocabulary.apply(&self.text.all()),
             status,
         )
     }
@@ -215,6 +216,9 @@ impl Dictation {
         let idle = self.machine.is_idle();
         if self.options.apply(idle) {
             self.machine.set_mode(self.options.active.mode);
+            if !self.vocabulary.built_from(&self.options.active) {
+                self.vocabulary = Vocabulary::new(&self.options.active);
+            }
         }
         if idle
             && !self.capturing
@@ -690,7 +694,7 @@ impl Dictation {
                 }
             }
             Output::Done { id, text } => {
-                let text = clean(&text.all(), &self.options.active.cleanup());
+                let text = self.vocabulary.apply(&text.all());
                 self.input(Input::Transcribed { id, text }, cx);
             }
             Output::Failed { id, failure } => {
@@ -1067,6 +1071,7 @@ pub fn run(
             theme::load_fonts(cx);
             let mut dictation = Dictation {
                 machine: Machine::new(config.mode),
+                vocabulary: Vocabulary::new(&config),
                 options: Options::new(config),
                 seen: std::fs::read_to_string(&path).unwrap_or_default(),
                 file_error,

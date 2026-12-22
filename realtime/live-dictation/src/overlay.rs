@@ -57,7 +57,15 @@ impl View {
             .zip(text.chars())
             .take_while(|(a, b)| a == b)
             .map(|(a, _)| a.len_utf8())
-            .sum();
+            .sum::<usize>();
+        // A word is bright or dim as a whole: a term may have changed only its end.
+        let confirmed = if text[confirmed..].starts_with(char::is_alphanumeric) {
+            text[..confirmed]
+                .trim_end_matches(char::is_alphanumeric)
+                .len()
+        } else {
+            confirmed
+        };
         Self {
             status,
             text,
@@ -369,5 +377,18 @@ mod tests {
         assert_eq!(&view.text[..view.confirmed], "Да, нет");
         let revised = View::text("Да.", "Да, и ещё".into(), Status::Listening);
         assert_eq!(&revised.text[..revised.confirmed], "Да");
+    }
+
+    #[test]
+    fn a_term_across_the_boundary_is_dim_as_a_whole() {
+        let split = |confirmed: &str, text: &str| {
+            let view = View::text(confirmed, text.into(), Status::Listening);
+            view.text[..view.confirmed].to_owned()
+        };
+        // "пул" is confirmed, "пул реквест" becomes "pull request".
+        assert_eq!(split("Открой пул", "Открой pull request"), "Открой ");
+        assert_eq!(split("на pull request", "на pull requests"), "на pull ");
+        assert_eq!(split("на GitHub", "на GitHub и"), "на GitHub");
+        assert_eq!(split("слово", "слово"), "слово");
     }
 }

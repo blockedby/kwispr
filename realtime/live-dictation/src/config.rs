@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use text_cleanup::ProfanityMode;
 
-use crate::keys::Hotkey;
+use crate::{keys::Hotkey, words::OwnWord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -62,8 +62,12 @@ pub struct Config {
     pub paste: PasteMethod,
     pub fillers: bool,
     pub profanity: Profanity,
+    /// The builtin English terms are written in Latin.
+    pub english_terms: bool,
     /// PCI device id for the overlay, such as "0x2208"; empty lets GPUI choose.
     pub gpu_id: String,
+    /// The user's own words; they apply whether or not the builtin terms do.
+    pub words: Vec<OwnWord>,
 }
 
 fn home() -> PathBuf {
@@ -102,7 +106,9 @@ impl Default for Config {
             paste: PasteMethod::ShiftInsert,
             fillers: true,
             profanity: Profanity::Off,
+            english_terms: true,
             gpu_id: String::new(),
+            words: Vec::new(),
         }
     }
 }
@@ -212,6 +218,16 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         old.profanity != new.profanity,
         value(serialized(&new.profanity)),
     );
+    change(
+        "english_terms",
+        old.english_terms != new.english_terms,
+        value(new.english_terms),
+    );
+    change(
+        "words",
+        old.words != new.words,
+        value(word_list(&new.words)),
+    );
     if changes.is_empty() {
         return Ok(());
     }
@@ -237,6 +253,31 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
     let temporary = target.with_extension("toml.tmp");
     std::fs::write(&temporary, document.to_string()).map_err(|e| e.to_string())?;
     std::fs::rename(&temporary, target).map_err(|e| e.to_string())
+}
+
+/// The words as an inline array, one to a line.
+fn word_list(words: &[OwnWord]) -> toml_edit::Array {
+    use toml_edit::{Array, InlineTable};
+
+    let mut list: Array = words
+        .iter()
+        .map(|word| {
+            let mut entry = InlineTable::new();
+            entry.insert("written", word.written.as_str().into());
+            if !word.heard.is_empty() {
+                entry.insert("heard", Array::from_iter(&word.heard).into());
+            }
+            toml_edit::Value::from(entry)
+        })
+        .collect();
+    for entry in list.iter_mut() {
+        entry.decor_mut().set_prefix("\n    ");
+    }
+    if !list.is_empty() {
+        list.set_trailing("\n");
+        list.set_trailing_comma(true);
+    }
+    list
 }
 
 /// The spelling an enum has in the file.
@@ -352,6 +393,44 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "threads = 3\nfillers = true\n"
         );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn words_are_saved_and_old_files_still_load() {
+        let path = temporary("words");
+        let word = |written: &str, heard: &[&str]| OwnWord {
+            written: written.into(),
+            heard: heard.iter().map(|s| s.to_string()).collect(),
+        };
+        // A file from before these keys existed.
+        std::fs::write(&path, "hotkey = \"F8\"\nfillers = false\n").unwrap();
+        let old = Config::load(&path).unwrap();
+        assert!(old.english_terms && old.words.is_empty());
+        let new = Config {
+            english_terms: false,
+            words: vec![word("Vercel", &["версель", "весел"]), word("a \"b\"", &[])],
+            ..old.clone()
+        };
+        persist(&path, &old, &new).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), new);
+        assert_eq!(Config::parse(&new.print()).unwrap(), new);
+        // A list written by hand as tables is replaced, and what follows survives.
+        std::fs::write(&path, "[[words]]\nwritten = \"X\"\n").unwrap();
+        let by_hand = Config::load(&path).unwrap();
+        for words in [vec![word("Y", &[])], Vec::new()] {
+            let changed = Config {
+                words,
+                english_terms: false,
+                ..by_hand.clone()
+            };
+            std::fs::write(&path, "threads = 2\n\n[[words]]\nwritten = \"X\"\n").unwrap();
+            let before = Config::load(&path).unwrap();
+            persist(&path, &before, &changed).unwrap();
+            let loaded = Config::load(&path).unwrap();
+            assert_eq!((loaded.threads, loaded.words), (2, changed.words));
+            assert!(!loaded.english_terms);
+        }
         std::fs::remove_file(path).unwrap();
     }
 

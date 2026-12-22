@@ -22,6 +22,7 @@ mod state;
 mod theme;
 mod tray;
 mod wav;
+mod words;
 
 use std::{io::Write as _, path::PathBuf, time::SystemTime};
 

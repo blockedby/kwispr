@@ -1,6 +1,9 @@
 //! What the tray and the settings window change, and when it takes effect.
 
-use crate::config::{Config, Mode, PasteMethod, Profanity};
+use crate::{
+    config::{Config, Mode, PasteMethod, Profanity},
+    words::OwnWord,
+};
 
 /// One choice made in the window or the tray. The hotkey is not here: it
 /// counts only once KGlobalAccel has granted it.
@@ -12,6 +15,9 @@ pub enum Change {
     StopDelay(u64),
     Fillers(bool),
     Profanity(Profanity),
+    EnglishTerms(bool),
+    /// The whole list of the user's words.
+    Words(Vec<OwnWord>),
     /// The model that has just been loaded.
     Model(String),
 }
@@ -25,6 +31,8 @@ impl Change {
             Self::StopDelay(value) => config.stop_delay_ms = value,
             Self::Fillers(value) => config.fillers = value,
             Self::Profanity(value) => config.profanity = value,
+            Self::EnglishTerms(value) => config.english_terms = value,
+            Self::Words(value) => config.words = value,
             Self::Model(value) => config.model = value,
         }
     }
