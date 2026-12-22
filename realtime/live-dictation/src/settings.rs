@@ -3,6 +3,7 @@
 //! every choice back as an event; it keeps no settings of its own.
 
 mod access;
+mod code;
 mod controls;
 mod dictionary;
 mod field;
