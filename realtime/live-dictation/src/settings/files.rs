@@ -301,7 +301,7 @@ impl Settings {
         let label = if running.is_some() || waiting {
             "Очередь  ›"
         } else {
-            "Расшифровать…  ›"
+            "Открыть  ›"
         };
         self.button(
             "files-open".into(),
@@ -616,7 +616,7 @@ impl Settings {
         let header = page_header(back, "Расшифровка файлов");
         let add = self.button(
             "files-add".into(),
-            "Выбрать файлы…",
+            "Выбрать файлы",
             Look::Primary,
             colors,
             cx,
