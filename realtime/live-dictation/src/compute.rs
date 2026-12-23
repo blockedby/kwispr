@@ -92,7 +92,7 @@ pub fn line(view: &View) -> (String, bool) {
     let label = |d: &Info| label(d, view.devices);
     let wanted = view.choice.find(view.devices).map(|i| &view.devices[i]);
     let second = || match view.second {
-        Some(second) => format!(" Уточнение считает: {}.", label(second)),
+        Some(second) => format!(" Уточнение: {}.", label(second)),
         None => String::new(),
     };
     if let Choice::Card { name: card, .. } = view.choice
@@ -120,6 +120,12 @@ pub fn line(view: &View) -> (String, bool) {
     }
     if view.gigaam {
         return match (view.runs_on, view.note) {
+            (Some(card), _)
+                if view.second.map(Info::choice) == Some(wanted.unwrap_or(card).choice()) =>
+            {
+                let card = label(wanted.unwrap_or(card));
+                (format!("{name} и уточнение считает {card}."), false)
+            }
             (Some(card), _) => (
                 format!(
                     "{name} сейчас считает: {}.{}",
@@ -268,6 +274,18 @@ mod tests {
             line(&live).0,
             "GigaAM-v4 сейчас считает: NVIDIA RTX 3080 Ti."
         );
+        // Short enough for one line, whether the second pass is there or elsewhere.
+        live.second = devices.first();
+        assert_eq!(
+            line(&live).0,
+            "GigaAM-v4 и уточнение считает NVIDIA RTX 3080 Ti."
+        );
+        live.second = devices.get(1);
+        assert_eq!(
+            line(&live).0,
+            "GigaAM-v4 сейчас считает: NVIDIA RTX 3080 Ti. Уточнение: Встроенная графика AMD."
+        );
+        live.second = None;
         live.choice = &gone;
         live.runs_on = None;
         assert!(line(&live).0.ends_with("GigaAM-v4 считает на процессоре."));

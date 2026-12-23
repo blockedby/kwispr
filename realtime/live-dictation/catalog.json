@@ -6,8 +6,8 @@
    "group": "main",
    "live": true,
    "kind": "gigaam",
-   "description": "Рекомендуется. Русская речь, 11,3 % ошибок на Golos. Работает на процессоре.",
-   "languages": "только русский",
+   "description": "Рекомендуется. Русская речь с английскими словами, 11,3 % ошибок на Golos. Хватает процессора.",
+   "languages": "русский и английский",
    "urls": [
     "https://github.com/peacedata-org/paraslov/releases/download/v0.1.6/paraslov-v0.1.6.apk"
    ],
