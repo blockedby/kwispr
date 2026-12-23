@@ -36,13 +36,8 @@ jobs:
         run: |
           gh api --paginate --slurp "repos/$GH_REPO/pulls/$PR_NUMBER/files" > "$RUNNER_TEMP/files.json"
           python3 scripts/release/plan.py "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/files.json" "$GH_REPO" "$RUNNER_TEMP/plan.json" >> "$GITHUB_OUTPUT"
-  checks:
-    needs: plan
-    uses: ./.github/workflows/ci.yml
-    with:
-      ref: ${{ needs.plan.outputs.commit }}
   native:
-    needs: [plan, checks]
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:

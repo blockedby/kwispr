@@ -15,7 +15,7 @@
 
 ## Checks
 
-CI runs these too (the `realtime` job, see [docs/releases.md](../docs/releases.md#continuous-integration)). Run all of them before committing:
+GitHub does not run these by itself. Run all of them before committing, or `scripts/check.sh realtime` from the root, which does the same:
 
 ```bash
 cd realtime
