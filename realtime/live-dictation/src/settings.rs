@@ -53,10 +53,15 @@ use models::{Look, faded_end, page_header};
 
 const TITLE: &str = "Настройки диктовки";
 /// The visible panel.
-const WIDTH: f32 = 720.;
+const WIDTH: f32 = 860.;
 const HEIGHT: f32 = 896.;
 const MIN_WIDTH: f32 = 700.;
 const MIN_HEIGHT: f32 = 480.;
+/// What a screen keeps free above and below the panel, for a taskbar and the like.
+const SCREEN_MARGIN: f32 = 80.;
+/// How long after opening the window still grows to show all of the main view: the lines
+/// about devices and models arrive a moment later.
+const FITTING: Duration = Duration::from_secs(5);
 /// The invisible margin around it that holds the shadow and the resize edges.
 const SHADOW: f32 = 24.;
 const RADIUS: f32 = 16.;
@@ -189,6 +194,7 @@ pub struct Settings {
     focus: HashMap<SharedString, FocusHandle>,
     root: FocusHandle,
     scroll: ScrollHandle,
+    opened: Instant,
     /// A sub page is shown.
     page: bool,
     /// Which one is shown or sliding away.
@@ -329,6 +335,7 @@ impl Settings {
             focus: HashMap::new(),
             root,
             scroll: ScrollHandle::new(),
+            opened: Instant::now(),
             page,
             list_scroll: ScrollHandle::new(),
             row_at: Vec::new(),
@@ -971,11 +978,31 @@ impl Render for Settings {
         if self.moving {
             window.request_animation_frame();
         }
+        if self.opened.elapsed() < FITTING {
+            cx.on_next_frame(window, Self::fit);
+        }
         frame
     }
 }
 
 impl Settings {
+    /// A main view that is only just too high makes the window higher, not scroll.
+    fn fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = f32::from(self.scroll.max_offset().y);
+        if self.page || hidden < 1. || window.is_maximized() || window.is_fullscreen() {
+            return;
+        }
+        let size = window.viewport_size();
+        let most = window
+            .display(cx)
+            .map(|d| f32::from(d.bounds().size.height) - SCREEN_MARGIN + SHADOW * 2.)
+            .unwrap_or_default();
+        let height = (f32::from(size.height) + hidden.ceil()).min(most);
+        if height > f32::from(size.height) {
+            window.resize(Size::new(size.width, px(height)));
+        }
+    }
+
     fn main_page(
         &mut self,
         inner: f32,
@@ -1028,7 +1055,7 @@ pub fn open(
 ) {
     let height = cx
         .primary_display()
-        .map(|d| f32::from(d.bounds().size.height) - 80.)
+        .map(|d| f32::from(d.bounds().size.height) - SCREEN_MARGIN)
         .filter(|&h| h > MIN_HEIGHT)
         .map_or(HEIGHT, |screen| screen.min(HEIGHT));
     let options = WindowOptions {
