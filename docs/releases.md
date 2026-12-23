@@ -2,7 +2,7 @@
 
 The version lives in the root [`VERSION`](../VERSION) file as plain
 `MAJOR.MINOR.PATCH` (for example `1.1.0`). The Git tag adds a `v` prefix:
-`v1.1.0`. CI never bumps the number itself.
+`v1.1.0`. No workflow bumps the number itself.
 
 ## Releasing through a PR
 
@@ -11,8 +11,9 @@ The version lives in the root [`VERSION`](../VERSION) file as plain
      (`v1.0.0` already exists, so the first pipeline release is `1.0.1` or later);
    - adds non-empty release notes in `docs/releases/<VERSION>.md`.
 2. Once the version is approved, add the **`release`** label *before* merging.
-3. Merge the PR. Only this authorizes building and publishing the exact merge commit.
-4. The release appears under GitHub Releases after every check, build and
+3. Run [`scripts/check.sh`](../scripts/check.sh) on the final commit; GitHub does not
+   check it. Then merge the PR. Only this authorizes building and publishing the exact merge commit.
+4. The release appears under GitHub Releases after every build and
    verification step has passed.
 
 Nothing else publishes: merging without the label, adding the label to an
@@ -29,15 +30,14 @@ into `main` and only continues when the PR was merged and carries `release`.
    base branch and repository, that the checkout is exactly
    `merge_commit_sha`, that the PR changed `VERSION`, that `VERSION` is plain
    semver above all stable tags, and that release notes exist.
-2. **checks** – the full [CI workflow](../.github/workflows/ci.yml) on that commit.
-3. **native** (matrix `arch`, `debian`) –
+2. **native** (matrix `arch`, `debian`) –
    [`native-packages.sh`](../scripts/release/native-packages.sh) creates the
    source archive with `git archive`, builds the package in a disposable
    builder container, then installs it into a *fresh* `archlinux:latest` or
    `debian:trixie` container (so build dependencies cannot hide missing
    runtime dependencies), runs [`installed-test.py`](../packaging/installed-test.py),
    reinstalls it and removes it again.
-4. **publish** – [`assemble.py`](../scripts/release/assemble.py) verifies each
+3. **publish** – [`assemble.py`](../scripts/release/assemble.py) verifies each
    matrix job's `SHA256SUMS`, that both jobs packaged the same commit, version
    and byte-identical source archive, and writes the public assets.
    [`publish.py`](../scripts/release/publish.py) refuses existing or superseded
@@ -225,57 +225,34 @@ for any full commit SHA and a version such as `1.1.0-rc1`. It only uploads
 workflow artifacts; it never tags or publishes. Candidate versions map to
 `1.1.0rc1` (Arch) and `1.1.0~rc1` (Debian) so they sort before `1.1.0`.
 
-## Continuous integration
+## Checks
 
-[`ci.yml`](../.github/workflows/ci.yml) runs on every PR, on pushes to `main`,
-manually, and as the `checks` stage of a release:
+All checks run locally; GitHub starts none by itself. [`scripts/check.sh`](../scripts/check.sh)
+runs these groups side by side, or only those named as arguments:
 
-| Job | Runs | Where |
-|---|---|---|
-| `python (shell, installer, meetings, other)` | `python3 -m unittest` in four parallel, disjoint shards ([`python-tests.py`](../scripts/ci/python-tests.py)); the slow installer contract tests get their own shard | ubuntu-24.04 + Python 3.13, ffmpeg, jq |
-| `kde-whisper` | `./kde-whisper/scripts/podman-test.sh` (CMake build + full ctest, offscreen Qt) | Arch container via Podman |
-| `realtime` | `fmt --check`, then tests and clippy (warnings are errors) with and without `speech-core/transcribe-cpp` | Arch container from `realtime/Containerfile` |
-| `rust-local-stt` | `cargo test --locked` in the `rust-local-stt/Containerfile` builder | Arch container via Podman |
-| `lint` | actionlint for workflows, `bash -n` for shell scripts | ubuntu-24.04 |
+| Group | Runs |
+|---|---|
+| `shell`, `installer`, `meetings`, `other` | `python3 -m unittest` in four disjoint groups ([`python-tests.py`](../scripts/ci/python-tests.py)); needs ffmpeg and jq 1.8.2 |
+| `kde` | `./kde-whisper/scripts/podman-test.sh` (CMake build and full ctest, offscreen Qt) |
+| `realtime` | `fmt --check`, then tests and clippy (warnings are errors) with and without `speech-core/transcribe-cpp` |
+| `rust` | `cargo test --locked` for `rust-local-stt` in its builder |
+| `lint` | actionlint for workflows, `bash -n` for shell scripts |
 
-On PRs, lint compares the entire tested merge tree against its base. Rust,
-realtime and KDE skip unrelated changes; edits to the CI workflow, CI scripts or
-shared model catalog run all three. Realtime also tracks `kwispr-models.py`,
-which its tests run, and KDE its documentation and bundled files. Pushes to
-`main`, manual runs and release checks always run all native suites, including
-Vulkan. No PR build cache or package binaries feed release builds.
+The native groups use Podman. The same jobs can be started on GitHub by hand:
+[`ci.yml`](../.github/workflows/ci.yml) is a `workflow_dispatch` workflow. Its
+Rust jobs keep their builders in GitHub's Actions cache, with the dependencies
+compiled in one layer ([`rust-deps.containerfile`](../scripts/ci/rust-deps.containerfile),
+[`realtime-deps.containerfile`](../scripts/ci/realtime-deps.containerfile)).
 
-KDE PR checks install the same Arch dependencies in a disposable Podman
-container and run the full suite there, without saving a builder image. The
-previous image cache took 2m18s just to materialize the warm builder.
-Against a 2m08s uncached baseline, KDE finished in 1m44s and 1m33s in
-the two attempts of run `48123482870` (whole CI: 2m52s and 4m02s).
-
-Rust PR checks use Docker BuildKit's GitHub Actions cache for the Arch
-builder layers, Cargo downloads, compiled dependencies and the full native
-Vulkan/CPU install in a layer keyed by its parent toolchain image, manifests,
-lockfile, vendored sources and CI recipe. The test step mounts the actual
-checkout read-only and always recompiles the application and runs its tests.
-The Rust job went from 8m03s uncached to 2m16s warm. Neither native job
-requires registry credentials or package write permissions.
-
-The realtime job caches its builder the same way (scope `realtime-deps`), with
-the dependencies of both feature sets compiled in one layer
-([`realtime-deps.containerfile`](../scripts/ci/realtime-deps.containerfile)).
-One job with one image stores the shared crates once. It builds without debug
-info, drops the CMake intermediates of `transcribe.cpp` and removes unused SDKs
-from the runner, to fit its disk and the repository's 10 GB cache quota, which
-both Rust caches share. GitHub evicts the least recently used entries beyond it.
-
-Native packages are **not** built on every PR (each takes tens of minutes);
-they run in the release workflow and in the manual candidates workflow.
+Native packages are built and install-tested by the release workflow and by the
+manual candidates workflow only.
 
 ## Reproducing locally
 
 ```bash
 python3 -m unittest tests/test_release_workflow.py        # release scripts
-python3 scripts/ci/python-tests.py --list                 # CI shards
-python3 scripts/ci/python-tests.py shell                  # one shard
+python3 scripts/ci/python-tests.py --list                 # test groups
+python3 scripts/ci/python-tests.py shell                  # one group
 # Needs a clean, committed tree. Uses docker if usable, else podman.
 KWISPR_CONTAINER_ENGINE=podman bash scripts/release/native-packages.sh arch 1.1.0-rc1 /tmp/kwispr-arch
 KWISPR_CONTAINER_ENGINE=podman bash scripts/release/native-packages.sh debian 1.1.0-rc1 /tmp/kwispr-debian
