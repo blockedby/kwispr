@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Release control-plane regression tests; GitHub writes are always mocked."""
 import copy
+import importlib.util
 import io
 import json
 import re
@@ -333,7 +334,7 @@ class SourceArchiveScriptTest(unittest.TestCase):
 
 
 class WorkflowWiringTest(unittest.TestCase):
-    """Cheap structural guards; actionlint covers syntax in CI."""
+    """Cheap structural guards; actionlint covers syntax in scripts/check.sh."""
 
     def read(self, name):
         return (ROOT / '.github/workflows' / name).read_text()
@@ -352,23 +353,38 @@ class WorkflowWiringTest(unittest.TestCase):
         self.assertNotIn('contents: write', text)
         self.assertNotIn('publish.py', text)
 
-    def test_rust_ci_uses_shared_cache_without_pr_export(self):
+    def test_checks_start_by_hand_only_and_no_release_waits_for_them(self):
+        triggers = self.read('ci.yml').split('\non:\n', 1)[1].split('\npermissions:\n', 1)[0]
+        self.assertEqual(re.findall(r'^  (\w+):', triggers, re.M), ['workflow_dispatch'])
+        self.assertNotIn('ci.yml', self.read('release.yml'))
+
+    def test_local_check_covers_every_ci_job_and_python_group(self):
+        script = (ROOT / 'scripts/check.sh').read_text()
+        groups = re.search(r'^all=\((.*)\)$', script, re.M).group(1).split()
+        jobs = re.findall(r'^  (\w+):$', self.read('ci.yml').split('\njobs:\n', 1)[1], re.M)
+        self.assertEqual(set(jobs) - {'python'} - set(groups), set())
+        self.assertEqual(set(self.python_groups().groups()) - set(groups), set())
+
+    def python_groups(self):
+        spec = importlib.util.spec_from_file_location('python_tests', ROOT / 'scripts/ci/python-tests.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_rust_ci_uses_shared_cache_without_other_refs_export(self):
         text = self.read('ci.yml').split('\n  rust:\n', 1)[1].split('\n  lint:\n', 1)[0]
         self.assertEqual(text.count('docker/build-push-action@'), 1)
         self.assertIn('ref: ${{ inputs.ref || github.sha }}', text)
         self.assertIn('cache-from: type=gha,scope=rust-deps', text)
-        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", text)
         self.assertIn("inputs.ref == '' &&", text)
-        self.assertNotIn("github.event_name == 'pull_request'", text)
         self.assertEqual(text.count('cargo test --locked'), 1)
         self.assertNotIn('podman run', text)
 
-    def test_realtime_ci_covers_both_feature_sets_without_pr_cache_export(self):
+    def test_realtime_ci_covers_both_feature_sets(self):
         text = self.read('ci.yml').split('\n  realtime:\n', 1)[1].split('\n  rust:\n', 1)[0]
         self.assertIn('ref: ${{ inputs.ref || github.sha }}', text)
         self.assertIn('cache-from: type=gha,scope=realtime-deps', text)
-        self.assertIn("inputs.ref == '' && (github.event_name == 'push' && github.ref == 'refs/heads/main'", text)
-        self.assertNotIn("github.event_name == 'pull_request'", text)
+        self.assertIn("inputs.ref == '' &&", text)
         self.assertIn('-v "$PWD":/repo:ro', text)
         for command in ('cargo fmt --check', 'cargo test --locked', 'cargo clippy --locked --all-targets'):
             self.assertIn(command, text)
@@ -384,10 +400,7 @@ class WorkflowWiringTest(unittest.TestCase):
 
     def test_ci_runs_every_python_group(self):
         text = self.read('ci.yml')
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('python_tests', ROOT / 'scripts/ci/python-tests.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = self.python_groups()
         groups = module.groups()
         for name in groups:
             self.assertRegex(text, rf'\b{name}\b')

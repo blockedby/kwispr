@@ -11,7 +11,7 @@
 
 ## Releases
 
-A merge into `main` publishes nothing by itself. A release is a separate pull request that raises `VERSION`, adds `docs/releases/<version>.md` and carries the `release` label before it is merged; CI then tests, builds and publishes it. Bump the version, add the label or merge a release only when the user asks for one.
+A merge into `main` publishes nothing by itself. A release is a separate pull request that raises `VERSION`, adds `docs/releases/<version>.md` and carries the `release` label before it is merged; GitHub then builds and publishes it without testing the code, so run the full `scripts/check.sh` first. Bump the version, add the label or merge a release only when the user asks for one.
 
 Read [docs/releases.md](docs/releases.md) before touching a release, `VERSION`, `packaging/`, `scripts/release/` or the workflows. Release asset names are a contract with self-update (`kwispr-update.py`).
 
@@ -44,7 +44,7 @@ The wrappers handle a proxy on the host's loopback address through `scripts/podm
 
 ### Shell and Python
 
-Run the tests for what you changed, then the CI groups it can affect:
+Run the tests for what you changed, then the groups it can affect:
 
 ```bash
 python3 -m unittest tests/test_kwispr_sh_contract.py
@@ -52,7 +52,7 @@ python3 scripts/ci/python-tests.py --list
 python3 scripts/ci/python-tests.py shell      # or installer, meetings, other
 ```
 
-The groups together are the full suite and can run in parallel. `installer` is slow. CI uses Python 3.13 and jq 1.8.2; jq 1.8.1 and older fail a prompt-length test.
+The groups together are the full suite and can run in parallel. `installer` is slow. Use Python 3.13 and jq 1.8.2; jq 1.8.1 and older fail a prompt-length test.
 
 ### KDE Whisper
 
@@ -75,9 +75,16 @@ podman run "${podman_network_args[@]}" --rm -v "$PWD":/work:Z \
   kwispr-local-stt-builder cargo test --locked
 ```
 
-### What CI covers
+### Before a merge
 
-CI runs on every pull request. It skips the KDE, realtime and Rust jobs when nothing they depend on changed, so a skipped job is not a passed one. Native packages are built only for releases and manual candidates. See [docs/releases.md](docs/releases.md#continuous-integration).
+GitHub runs no checks by itself: not for pull requests, not for `main`, not before a release. Run all of them here on the commit that is to be merged, and put the result into the pull request:
+
+```bash
+scripts/check.sh                  # everything, side by side
+scripts/check.sh realtime lint    # some groups
+```
+
+A pull request that raises `VERSION` needs the full run on its final commit. Native packages are built on GitHub only for releases and manual candidates. See [docs/releases.md](docs/releases.md#checks).
 
 ## Reporting
 

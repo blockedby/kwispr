@@ -1,21 +1,18 @@
 name: CI
+# Started by hand only: the checks run locally with scripts/check.sh.
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
-  # Reused by release.yml to check the exact merged revision before packaging.
-  workflow_call:
     inputs:
       ref:
-        description: Full commit SHA to check
-        required: true
+        description: Full commit SHA to check; empty is the chosen branch
+        required: false
+        default: ''
         type: string
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 jobs:
   python:
     name: python (${{ matrix.group }})
@@ -52,8 +49,6 @@ jobs:
           GROUP: ${{ matrix.group }}
         run: python3 scripts/ci/python-tests.py "$GROUP"
   kde:
-    needs: lint
-    if: needs.lint.outputs.kde != 'skip'
     name: kde-whisper (Podman, ctest)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -63,12 +58,8 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: Build and test in the KDE dev container
-        env:
-          KWISPR_KDE_EPHEMERAL: ${{ github.event_name == 'pull_request' && inputs.ref == '' && '1' || '0' }}
         run: ./kde-whisper/scripts/podman-test.sh
   realtime:
-    needs: lint
-    if: needs.lint.outputs.realtime != 'skip'
     name: realtime (test, clippy, fmt)
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -91,9 +82,8 @@ jobs:
           file: ${{ runner.temp }}/Realtime.Containerfile
           tags: kwispr-realtime-ci
           load: true
-          # As in the rust job: main and manual runs seed, everything else reads.
           cache-from: type=gha,scope=realtime-deps
-          cache-to: ${{ inputs.ref == '' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'type=gha,scope=realtime-deps,mode=min' || '' }}
+          cache-to: ${{ inputs.ref == '' && 'type=gha,scope=realtime-deps,mode=min' || '' }}
       - name: Format, test and lint the checkout against compiled dependencies
         # One container, so the engine build and the workspace crates are reused.
         # The whole repository is mounted: tests read ../models and ../kwispr-models.py.
@@ -107,8 +97,6 @@ jobs:
             df -h /
           '
   rust:
-    needs: lint
-    if: needs.lint.outputs.rust != 'skip'
     name: rust-local-stt (cargo test)
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -127,17 +115,11 @@ jobs:
           tags: kwispr-local-stt-ci
           load: true
           cache-from: type=gha,scope=rust-deps
-          # Main seeds the cache shared by PRs and release checks. Manual runs
-          # can also seed their own branch for timing/invalidation checks.
           # All needed layers are in the final, single-stage image (mode=min).
-          cache-to: ${{ inputs.ref == '' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'type=gha,scope=rust-deps,mode=min' || '' }}
+          cache-to: ${{ inputs.ref == '' && 'type=gha,scope=rust-deps,mode=min' || '' }}
       - name: Test checkout against compiled dependencies
         run: docker run --rm -v "$PWD":/work:ro kwispr-local-stt-ci cargo test --locked
   lint:
-    outputs:
-      rust: ${{ steps.scope.outputs.rust }}
-      realtime: ${{ steps.scope.outputs.realtime }}
-      kde: ${{ steps.scope.outputs.kde }}
     name: workflow and shell syntax
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -145,26 +127,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
-          fetch-depth: 2
           persist-credentials: false
-      - name: Select native PR tests
-        id: scope
-        if: github.event_name == 'pull_request' && inputs.ref == ''
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          # Compare the tested merge tree to its base, not just the last push.
-          shared=(.github/workflows/ci.yml scripts/ci models/local-stt-catalog.json .gitmodules .gitattributes)
-          select_job() {
-            local job=$1
-            shift
-            if git diff --quiet --no-ext-diff "$BASE" HEAD -- "${shared[@]}" "$@"; then
-              echo "$job=skip" >> "$GITHUB_OUTPUT"
-            fi
-          }
-          select_job rust rust-local-stt .cargo rust-toolchain rust-toolchain.toml
-          select_job realtime realtime kwispr-models.py .cargo VERSION
-          select_job kde kde-whisper README.md docs/kde-whisper.md 'kwispr*.py' kwispr.sh kwispr_meetings sounds
       - name: actionlint
         run: docker run --rm -v "$PWD":/repo:ro -w /repo docker.io/rhysd/actionlint:1.7.7 -color
       - name: bash -n
