@@ -354,7 +354,20 @@ fn only_the_program_that_came_with_the_update_is_restarted_into() {
 }
 
 #[test]
+fn only_an_update_that_is_built_here_is_said_to_take_long() {
+    let words = |source, ready| phase_words("installing", source, ready);
+    assert!(words(true, false).starts_with("Собираю"));
+    assert!(words(true, true).starts_with("Скачиваю готовую"));
+    // A package is the system's business, on Arch too.
+    assert_eq!(words(false, true), words(false, false));
+}
+
+#[test]
 fn a_bad_network_is_no_reason_to_give_a_version_up() {
+    // The words of kwispr-update.py for exit status 75 of install.sh.
+    assert!(passing(
+        "Update failed: network error: the programs of the release could not be downloaded"
+    ));
     assert!(passing("Update failed: network error: timed out"));
     assert!(passing(
         "Update failed: another Kwispr update is already running"

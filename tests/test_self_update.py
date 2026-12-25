@@ -426,6 +426,13 @@ class PackageInstallTest(SelfUpdateTestCase):
 
 
 class SourceInstallTest(SelfUpdateTestCase):
+    def test_programs_that_could_not_be_downloaded_are_a_network_error(self):
+        self.write_metadata('source', options={'build_backend': 'podman'})
+        self.github.publish('1.3.0', {'kwispr-1.3.0.tar.gz': source_tarball('1.3.0')})
+        with self.assertRaisesRegex(updater.UpdateError, 'network error.*still installed'):
+            self.install(RecordingRunner(self.metadata, None, status=updater.INSTALLER_NO_DOWNLOAD))
+        self.assert_work_clean()
+
     def test_graphical_authorization_or_terminal_fallback(self):
         self.write_metadata('source', options={'build_backend': 'host'})
         archive = source_tarball('1.3.0', extra={'kwispr-1.3.0/install.sh': b'# accepts --graphical-auth\n'})

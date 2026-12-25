@@ -77,6 +77,16 @@ class PodmanNetworkContractTest(unittest.TestCase):
                         self.assertEqual([arg for arg in call if arg.startswith("--network")],
                                          ["--network=host"] if host else [])
 
+    def test_builds_pass_the_limits_on_compiler_jobs_on(self):
+        for wrapper, names in {
+            "rust-local-stt/build-in-podman.sh": ["CARGO_BUILD_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL"],
+            "kde-whisper/scripts/podman-build.sh": ["CMAKE_BUILD_PARALLEL_LEVEL"],
+        }.items():
+            with self.subTest(wrapper):
+                _, calls = self.run_wrapper(wrapper, {})
+                run = calls[-1]
+                self.assertEqual([run[i + 1] for i, arg in enumerate(run) if arg == "-e"], names)
+
     def test_ephemeral_kde_test_run_uses_host_network(self):
         result, calls = self.run_wrapper(
             self.wrappers[2], {"KWISPR_KDE_EPHEMERAL": "1", "http_proxy": "http://localhost:8080"},

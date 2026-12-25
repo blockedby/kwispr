@@ -282,9 +282,11 @@ top of the settings window and in the tray menu. The version at the top of the w
 the page «Обновление» with «Проверить сейчас», «Обновить» and the switch for automatic updates
 (`auto_update`, on by default):
 
-- **A source install** is built and installed in the background at a low priority, with at most
-  four compiler jobs. It never asks for a password: if packages for the build are missing, it
-  stops, and the button does it with a dialog. A version that could not be installed is not tried
+- **A source install** is updated in the background and without a password. On Arch Linux the
+  programs come ready from the package of the release, and nothing is compiled
+  ([how](../../docs/releases.md#updates-of-a-source-install)). Elsewhere they are built with at
+  most four compiler jobs; if packages for the build are missing, the update stops, and the
+  button does it with a dialog. A version that could not be installed is not tried
   again by itself; a failed download is, at the next check.
 - **A package** needs the user's password, so the app only shows a notification with a button,
   once for each version.

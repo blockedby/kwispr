@@ -39,7 +39,7 @@ pub struct Install {
     command: Vec<OsString>,
     /// What to start again. Noted at the start: an update may move the running file.
     program: PathBuf,
-    /// It is built on this computer.
+    /// It belongs to `install.sh`, not to the system's package manager.
     pub source: bool,
 }
 
@@ -261,6 +261,12 @@ pub fn running_elsewhere(cache: &Path) -> bool {
     taken != 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
 }
 
+/// Whether install.sh finds ready programs for this computer: the release has an Arch package.
+pub fn comes_ready() -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("pacman").is_file()))
+}
+
 /// `systemd-run`, if there is a user manager to ask.
 pub fn systemd_run() -> Option<PathBuf> {
     let bus = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("bus");
@@ -454,10 +460,14 @@ fn explain(message: &str) -> &'static str {
     }
 }
 
-fn phase_words(phase: &str, source: bool) -> &'static str {
+fn phase_words(phase: &str, source: bool, ready: bool) -> &'static str {
     match phase {
         "downloading" => "Скачиваю новую версию…",
         "verifying" => "Проверяю скачанный файл…",
+        "installing" if source && ready => {
+            "Скачиваю готовую программу и устанавливаю. Если она не подойдёт этому \
+             компьютеру, соберу её здесь, это долго."
+        }
         "installing" if source => {
             "Собираю и устанавливаю на этом компьютере. Это долго: от 10 минут до часа."
         }
@@ -499,8 +509,11 @@ pub enum Look {
 pub struct Status {
     /// An updater covers this copy.
     pub covered: bool,
-    /// The update is built on this computer.
+    /// It goes in without the package manager, and so without a password.
     pub source: bool,
+    /// The programs of a source install come from the Arch package of the release, as
+    /// `take_ready_files` of install.sh does it. Otherwise they are built here.
+    pub ready: bool,
     pub offer: Option<Offer>,
     pub stage: Stage,
     pub look: Look,
@@ -571,7 +584,7 @@ impl Status {
         let offer = self.offer.clone()?;
         self.stage = Stage::Running {
             version: offer.version.clone(),
-            words: phase_words("checking", self.source),
+            words: phase_words("checking", self.source, self.ready),
             log: Vec::new(),
         };
         Some(offer)
@@ -586,7 +599,7 @@ impl Status {
     }
 
     pub fn step(&mut self, step: Step) {
-        let source = self.source;
+        let (source, ready) = (self.source, self.ready);
         let Stage::Running {
             version,
             words,
@@ -596,7 +609,7 @@ impl Status {
             return;
         };
         match step {
-            Step::Phase(phase) => *words = phase_words(&phase, source),
+            Step::Phase(phase) => *words = phase_words(&phase, source, ready),
             Step::Log(line) => {
                 log.push(line);
                 if log.len() > LOG_LINES {
