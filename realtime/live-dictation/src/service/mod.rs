@@ -123,6 +123,8 @@ struct Shared {
     /// The model is to leave memory.
     release: AtomicBool,
     places: AtomicUsize,
+    /// When the last request was over.
+    used: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone)]
@@ -138,7 +140,9 @@ pub struct Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.service.shared.places.fetch_sub(1, Ordering::SeqCst);
+        let shared = &self.service.shared;
+        *shared.used.lock().expect("no panic while holding it") = Some(Instant::now());
+        shared.places.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -154,6 +158,7 @@ impl Service {
             dictating: AtomicBool::new(false),
             release: AtomicBool::new(false),
             places: AtomicUsize::new(0),
+            used: Mutex::default(),
         });
         let (jobs, queue) = mpsc::channel();
         let seen = shared.clone();
@@ -180,6 +185,12 @@ impl Service {
     /// Returns once nothing is being dictated: dictation comes first.
     pub fn wait_for_dictation(&self) {
         stand_aside(&self.shared);
+    }
+
+    /// Whether no other program has asked for anything for this long.
+    pub fn unused_for(&self, time: Duration) -> bool {
+        let used = *self.shared.used.lock().expect("no panic while holding it");
+        self.shared.places.load(Ordering::SeqCst) == 0 && used.is_none_or(|at| at.elapsed() >= time)
     }
 
     /// Frees the model's memory; the next request loads it again.

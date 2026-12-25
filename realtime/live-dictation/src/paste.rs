@@ -71,6 +71,14 @@ fn press(method: PasteMethod) -> Result<(), String> {
     result
 }
 
+/// What the paste thread is asked for.
+pub enum Job {
+    /// Into the window with the focus, for dictation so-and-so.
+    Paste(u64, String, PasteMethod),
+    /// To the clipboard only, at the user's wish.
+    Copy(String),
+}
+
 pub struct Paster {
     clipboard: Option<Clipboard>,
     modifiers: Option<Modifiers>,

@@ -222,9 +222,9 @@ and records the new one; cancelling then discards the phrase.
 The icon is a sound wave before a text cursor: plain when ready, coral while recording,
 three dots while loading or finishing, an orange "!" on an error (details in the tooltip and
 the first menu line). Plasma colours it for light and dark panels. A left click opens the
-settings. The menu starts and finishes a dictation, cancels it, switches the model, filler removal and
-profanity handling, sends a recording to the API again after a failure, opens the settings and
-quits.
+settings. The menu starts and finishes a dictation, cancels it, copies the last recognized text,
+switches the model, filler removal and profanity handling, sends a recording to the API again after
+a failure, opens the settings and quits.
 
 ## Settings window
 
@@ -241,6 +241,7 @@ and the arrows (menus, the tail slider) work everywhere.
   recording tail; start at login.
 - «Свои слова»: the user's own words, each with how to write it and, optionally, how it is
   heard, and a «Проверить» line that converts a typed phrase exactly as dictation would.
+- «История»: see [below](#history).
 - «Модель»: the model in use and «Сменить», which slides to the models page. The arrow or Esc
   returns. Below it, the second pass switch.
 
@@ -260,6 +261,16 @@ The text fields are the app's own (GPUI has none): typing in any layout, composi
 Ctrl+A/C/X/V, Shift+Insert, word jumps with Ctrl; no undo, no double-click word selection
 and no context menu.
 
+## History
+
+Every dictation and every file transcribed in the window is kept for 30 days, 5000 texts at most,
+in `~/.local/state/kwispr-live/history.jsonl`, which only its owner can read. A text is noted
+before it is pasted, so one that did not reach its window can be copied from here. The page
+«История» copies a text at a click, deletes one or all, and has the switch «Сохранять историю».
+With the switch off nothing new is written, what is kept stays until it expires or is deleted, and
+the tray can still copy the last text while the app runs. Requests of other programs and agents are
+never kept.
+
 ## Updates
 
 A copy that belongs to an installed Kwispr is updated by Kwispr's own updater, `kwispr update`,
@@ -267,12 +278,25 @@ as the KDE tray does it: the Arch package (`/usr/lib/kwispr/live`), or a source 
 `install.json` has `options.with_live` (`<prefix>/share/kwispr-live`). The app checks shortly
 after it starts and then daily, never during a dictation; `KWISPR_UPDATE_CHECK=0` in
 `~/.config/kwispr/config.env`, the tray's switch, turns that off. A newer version shows at the
-top of the settings window and in the tray menu. The update starts after a confirmation, a
-source one builds for 10–30 minutes, and at the end the app offers to restart. Any other copy,
-such as the one of `setup-dev.sh`, only shows its version.
+top of the settings window and in the tray menu. The version at the top of the window leads to
+the page «Обновление» with «Проверить сейчас», «Обновить» and the switch for automatic updates
+(`auto_update`, on by default):
+
+- **A source install** is built and installed in the background at a low priority, with at most
+  four compiler jobs. It never asks for a password: if packages for the build are missing, it
+  stops, and the button does it with a dialog. A version that could not be installed is not tried
+  again by itself; a failed download is, at the next check.
+- **A package** needs the user's password, so the app only shows a notification with a button,
+  once for each version.
+- Either way the app then restarts by itself, without a window, once it has not been used for
+  three minutes: no dictation, no files, no download, no open window, no requests of other
+  programs.
+
+With the switch off everything waits for the button, and after an update the app offers to
+restart. Any other copy, such as the one of `setup-dev.sh`, only shows its version.
 
 To try the interface without a real update, point `KWISPR_LIVE_UPDATER` at a script that stands
-in for `kwispr`.
+in for `kwispr`; it counts as a package.
 
 ## Access for other programs
 
@@ -416,6 +440,8 @@ to offer taking them over. The settings of the API are the `[remote]` table.
 | `api_lan` | `false` | The URL is open to the local network; the window writes it. |
 | `api_key` | `""` | The key for it; the window makes it. `--print-config` hides it. |
 | `mcp` | `false` | MCP for AI agents; the window writes it. |
+| `history` | `true` | Recognized texts are [kept for 30 days](#history). |
+| `auto_update` | `true` | [Updates](#updates) go in by themselves where no password is needed. |
 | `models_directory` | `~/.local/share/kwispr/models` | GGUF models. |
 | `engine` | `""` | `kwispr-engine`; empty is the one beside the app. |
 | `model_directory` | `~/.local/share/kwispr-live/model` | GigaAM-v4. |

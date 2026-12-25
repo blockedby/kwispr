@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{config, instance};
+use crate::config;
 
 /// The way back is a short ramp; the way down is one step, before the first word.
 const STEPS: u32 = 6;
@@ -320,12 +320,7 @@ pub struct Quiet {
 
 /// `$XDG_STATE_HOME/kwispr-live/quiet.json`; volumes outlive the session too.
 fn file() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| config::home().join(".local/state"))
-        .join(instance::name())
-        .join("quiet.json")
+    config::state_dir().join("quiet.json")
 }
 
 impl Quiet {

@@ -93,6 +93,10 @@ pub struct Config {
     pub file_people: u32,
     /// The user's own words; they apply whether or not the builtin terms do.
     pub words: Vec<OwnWord>,
+    /// Recognized texts are kept for a while, to be copied again.
+    pub history: bool,
+    /// New versions are installed without being asked for, where that needs no password.
+    pub auto_update: bool,
     /// Recognition through an API; off unless the user chooses it.
     pub remote: Remote,
 }
@@ -108,6 +112,15 @@ pub fn config_home() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config"))
+}
+
+/// `$XDG_STATE_HOME/kwispr-live`: what the app keeps for itself between its runs.
+pub fn state_dir() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/state"))
+        .join(crate::instance::name())
 }
 
 fn runtime_dir() -> PathBuf {
@@ -158,6 +171,8 @@ impl Default for Config {
             file_speakers: false,
             file_people: 0,
             words: Vec::new(),
+            history: true,
+            auto_update: true,
             remote: Remote::default(),
         }
     }
@@ -326,6 +341,12 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         old.compute != new.compute,
         value(new.compute.as_str()),
     );
+    change("history", old.history != new.history, value(new.history));
+    change(
+        "auto_update",
+        old.auto_update != new.auto_update,
+        value(new.auto_update),
+    );
     change(
         "words",
         old.words != new.words,
@@ -376,7 +397,7 @@ fn remote_table(remote: &Remote) -> toml_edit::Item {
 }
 
 /// A file with the key in it is for this user only, from its first byte.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
@@ -584,6 +605,7 @@ mod tests {
         std::fs::write(&path, "hotkey = \"F8\"\nfillers = false\n").unwrap();
         let old = Config::load(&path).unwrap();
         assert!(old.english_terms && old.words.is_empty() && !old.refine);
+        assert!(old.history && old.auto_update);
         assert_eq!(old.compute, "");
         assert_eq!((old.api, old.api_port, old.mcp), (false, 19660, false));
         // Who had the URL on keeps it; agents are asked about separately.
@@ -592,6 +614,8 @@ mod tests {
         let new = Config {
             english_terms: false,
             refine: true,
+            history: false,
+            auto_update: false,
             api: true,
             api_port: 20000,
             mcp: true,

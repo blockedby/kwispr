@@ -9,6 +9,7 @@ mod controls;
 mod dictionary;
 mod field;
 mod files;
+mod history;
 mod models;
 mod stage;
 mod update;
@@ -154,6 +155,10 @@ pub struct State {
     pub files: Vec<crate::files::Item>,
     /// Grows when the app wants the page of files shown.
     pub show_files: u64,
+    /// The recognized texts that are kept, the oldest first.
+    pub history: std::sync::Arc<Vec<crate::history::Entry>>,
+    /// They could not be written to the disk.
+    pub history_failed: bool,
     /// Why the live model is not on the chosen card.
     pub note: Option<String>,
     /// Newer versions of the program.
@@ -187,6 +192,7 @@ enum Sub {
     Files,
     /// The remembered voices, reached from the files page.
     Voices,
+    History,
 }
 
 impl Sub {
@@ -226,6 +232,7 @@ pub struct Settings {
     access_scroll: ScrollHandle,
     api: api::Fields,
     files: files::FilesView,
+    history: history::HistoryView,
     /// The port of the local URL, as it is being typed.
     port: Entity<Field>,
     port_problem: Option<&'static str>,
@@ -344,6 +351,7 @@ impl Settings {
             access_scroll: ScrollHandle::new(),
             api: api::Fields::new(&mut subscriptions, cx),
             files: Default::default(),
+            history: Default::default(),
             port,
             port_problem: None,
             clients: Default::default(),
@@ -536,6 +544,10 @@ impl Settings {
             return;
         }
         let Some((id, _)) = focused else { return };
+        if self.page && self.sub == Sub::History {
+            self.scroll_history(id);
+            return;
+        }
         if self.page && matches!(self.sub, Sub::Update | Sub::Api) {
             return;
         }
@@ -568,6 +580,7 @@ impl Settings {
         self.dictated = None;
         self.open = None;
         self.deleting = None;
+        self.history = Default::default();
         if self.capturing {
             self.end_capture(None, cx);
         }
@@ -587,6 +600,7 @@ impl Settings {
             (None, Sub::Api) => "change-model",
             (None, Sub::Files) => "files-open",
             (None, Sub::Voices) => "files-open",
+            (None, Sub::History) => "history-open",
         }
         .into();
         let handle = self.handle(&id, cx);
@@ -716,6 +730,8 @@ impl Settings {
                     self.stop_removing(window, cx);
                 } else if self.deleting.is_some() {
                     self.stop_deleting(window, cx);
+                } else if self.history.clearing {
+                    self.keep_history(window, cx);
                 } else if self.clients.confirm.is_some() {
                     self.keep_client(window, cx);
                 } else if self.close_menu(window, cx) || self.stop_reading(window, cx) {
@@ -959,6 +975,7 @@ impl Render for Settings {
             Sub::Api => self.api_page(colors, cx),
             Sub::Files => self.files_page(colors, cx),
             Sub::Voices => self.voices_page(colors, cx),
+            Sub::History => self.history_page(colors, cx),
         });
         let at = |offset: f32| {
             div()
@@ -1036,7 +1053,7 @@ impl Settings {
         rows.extend(self.banner(colors, cx));
         let warned = !rows.is_empty();
         rows.push(self.stage(warned, inner, column, colors, window, cx));
-        rows.push(self.files_card(colors, cx));
+        rows.push(self.tiles(column, colors, cx));
         rows.push(self.groups(column, colors, cx));
         rows.push(self.model_surface(colors, cx));
 

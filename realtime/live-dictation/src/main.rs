@@ -12,6 +12,7 @@ mod control;
 mod cuda;
 mod devices;
 mod files;
+mod history;
 mod hotkey;
 mod http;
 mod instance;

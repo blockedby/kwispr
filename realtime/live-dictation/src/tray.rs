@@ -58,6 +58,8 @@ pub struct View {
     pub update: Option<String>,
     /// A recording without text can be sent again.
     pub retry: bool,
+    /// There is a text to copy.
+    pub last: bool,
 }
 
 pub struct Tray {
@@ -141,6 +143,14 @@ impl ksni::Tray for Tray {
                 icon_name: "dialog-cancel".into(),
                 visible: self.view.activity != Activity::Idle,
                 activate: Box::new(|this: &mut Self| this.send(Event::Input(Input::Cancel))),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Скопировать последнюю расшифровку".into(),
+                icon_name: "edit-copy".into(),
+                enabled: self.view.last,
+                activate: Box::new(|this: &mut Self| this.send(Event::CopyLast)),
                 ..Default::default()
             }
             .into(),
