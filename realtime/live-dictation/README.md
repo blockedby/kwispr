@@ -81,6 +81,12 @@ another one; two speakers of one name become one. TXT, Markdown, SRT and copying
 names. The saved files are rewritten with them, except one edited since, which keeps your text
 while the new one goes beside it. A number of people can only merge speakers, never add one.
 
+«Узнавать в следующих файлах», ticked for a named speaker, keeps the name and a numeric print of
+the voice, never audio, in `voices.json` in the app's data directory (mode 0600). It needs a second
+helper model of 18 MB. A match in a later file is only a suggestion, «Похоже, это …», which
+reaches the saved files once accepted. «Запомненные голоса» forgets one or all of them. A saved
+`transcript.json` can be opened again on the files page.
+
 ## Models
 
 The catalogue is `catalog.json`: the live GigaAM-v4, the full GigaAM-v4 and every model of
