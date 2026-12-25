@@ -63,6 +63,8 @@ EXIT_UNKNOWN = 4
 
 METHODS = ("pacman", "deb", "source")
 BUILD_BACKENDS = ("auto", "host", "podman")
+# install.sh could not fetch the ready programs of the release (take_ready_files).
+INSTALLER_NO_DOWNLOAD = 75
 # Variables that would redirect install.sh away from the verified tarball.
 INSTALLER_ENV_BLOCKLIST = (
     "KWISPR_INSTALL_PREFIX",
@@ -73,6 +75,7 @@ INSTALLER_ENV_BLOCKLIST = (
     "KWISPR_SUDO_BIN",
     "KWISPR_INSTALL_SKIP_METADATA",
     "KWISPR_LIVE_ONNXRUNTIME_DIR",
+    "KWISPR_LIVE_RELEASE_DIR",
     "KWISPR_LIVE_SESSIONS_DIR",
 )
 
@@ -747,6 +750,8 @@ def install(
             raise UpdateError(f"cannot run {command[0]}: {exc.strerror}") from None
         if installation.method != "source" and not as_root and status in (126, 127):
             raise UpdateError("permission to install the update was not granted")
+        if installation.method == "source" and status == INSTALLER_NO_DOWNLOAD:
+            raise UpdateError(f"network error: the programs of the release could not be downloaded; Kwispr {installation.version or 'unknown'} is still installed")
         if status != 0:
             if '--graphical-auth' in command:
                 raise UpdateError(f'Graphical installation failed ({status}); run `kwispr update` in a terminal')

@@ -138,6 +138,9 @@ How an update is installed depends on `<prefix>/share/kwispr/install.json`:
   recorded prefix and options (local STT, autostart, build backend). Settings
   and models are kept. An install recorded with `--build-backend existing`
   uses `auto` for updates, since the new source archive has no prebuilt artifacts.
+  On Arch Linux nothing is built: the programs come from the Arch package of the
+  same release, without a password. `KWISPR_UPDATE_BUILD=1` in `config.env` builds
+  them instead.
   Add `--allow-package-install` if a native build needs missing Arch packages.
   [Kwispr Live](#live-dictation-kwispr-live) is updated too. If building it fails,
   the rest is still updated, the old copy stays and the next update tries again.

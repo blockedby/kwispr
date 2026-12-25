@@ -57,6 +57,8 @@ class LiveInstallTest(unittest.TestCase):
             directory.mkdir()
         (onnx / "libonnxruntime.so.1.32.0").write_text("onnx\n")
         (self.sessions / "plasma.desktop").write_text("[Desktop Entry]\n")
+        # Not the shim of a version manager, which looks for its settings in HOME.
+        (self.fake_bin / "python3").symlink_to(sys.executable)
         self.tool("podman", FAKE_PODMAN)
         self.tool("kwin_wayland", "#!/bin/sh\necho 'kwin 6.4.2'\n")
         self.tool("uname", "#!/bin/sh\necho x86_64\n")

@@ -32,7 +32,7 @@ class InstallerContractTest(unittest.TestCase):
 
     def test_native_dependency_setup_precedes_python_option_validation(self) -> None:
         installer = INSTALLER.read_text(encoding="utf-8")
-        main_flow = installer[installer.index("resolve_build_backend\nprepare_native_arch_packages") :]
+        main_flow = installer[installer.index("resolve_build_backend\ntake_ready_files\nprepare_native_arch_packages") :]
         self.assertLess(
             main_flow.index("prepare_native_arch_packages"),
             main_flow.index('validate_local_stt_options || fail "Invalid Local STT option"'),

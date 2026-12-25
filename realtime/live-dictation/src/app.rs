@@ -1920,6 +1920,7 @@ pub fn run(
                 update: update::Status {
                     covered: install.is_some(),
                     source: install.as_ref().is_some_and(|i| i.source),
+                    ready: update::comes_ready(),
                     ..Default::default()
                 },
                 install,

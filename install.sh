@@ -71,6 +71,10 @@ Podman networking:
 Artifact overrides for packaging/tests:
   KWISPR_KDE_BINARY=/path/to/kde-whisper
   KWISPR_LOCAL_STT_RELEASE_DIR=/path/to/release
+  KWISPR_LIVE_RELEASE_DIR=/path/to/release
+
+Updates on Arch Linux take the programs from the package of the release:
+  KWISPR_UPDATE_BUILD=1      Build them on this computer instead
 EOF
 }
 
@@ -144,6 +148,9 @@ LIVE_PLANNED=0
 LIVE_WORK=""
 LIVE_SKIP_REASON=""
 LIVE_RESULT=skipped
+READY_WORK=""
+READY_FILES=0
+RECORDED_BACKEND=""
 
 USE_GUM=0
 if [[ "$PLAIN" == 0 && "$ASSUME_YES" == 0 && -t 0 && -t 1 ]] && command -v gum >/dev/null 2>&1; then
@@ -317,6 +324,7 @@ installer_exit() {
   fi
   [[ -z "$ARCH_STATE_DIR" ]] || rm -rf "$ARCH_STATE_DIR"
   [[ -z "${LIVE_WORK:-}" ]] || rm -rf "${LIVE_WORK:?}"
+  [[ -z "${READY_WORK:-}" ]] || rm -rf "${READY_WORK:?}"
   exit "$status"
 }
 
@@ -368,6 +376,92 @@ resolve_build_backend() {
     fi
   fi
   info "Build backend: $BUILD_BACKEND"
+  RECORDED_BACKEND="$BUILD_BACKEND"
+}
+
+# `kwispr update` runs this installer from the source of a published release, and
+# the Arch package of that release has the same programs already built. A checkout
+# may differ from the release its VERSION names, so nothing else gets them.
+ready_files_wanted() {
+  local tool
+  [[ "${KWISPR_UPDATE_PRESERVE_STT:-0}" == 1 && "$BUILD_BACKEND" != existing ]] || return 1
+  if [[ "${KWISPR_UPDATE_BUILD:-0}" == 1 ]] ||
+    grep -qsE "^[[:space:]]*(export[[:space:]]+)?KWISPR_UPDATE_BUILD=[\"']?1[\"']?[[:space:]]*\$" "$CONFIG_FILE"; then
+    return 1
+  fi
+  [[ "$(uname -m)" == x86_64 ]] || return 1
+  for tool in "$PACMAN_BIN" bsdtar curl ldd; do
+    command -v "$tool" >/dev/null 2>&1 || return 1
+  done
+}
+
+ready_download() { # URL FILE
+  curl -fL --proto '=https' --retry 3 --connect-timeout 20 --speed-limit 1000 --speed-time 60 \
+    -sS -o "$2" "$1" && return
+  warn "Could not download $1. Nothing was installed."
+  exit 75 # kwispr-update.py: worth another try later
+}
+
+# Succeeds if this computer has every library, and every version of it, that the programs need.
+ready_libraries_found() { # DIRECTORY_OF_THEIR_OWN_LIBRARIES PROGRAM...
+  local own="$1" program output
+  shift
+  for program in "$@"; do
+    output="$(LC_ALL=C LD_LIBRARY_PATH="$own" ldd "$program" 2>&1)" && [[ "$output" != *"not found"* ]] || {
+      printf '%s\n' "$output" | grep 'not found' >&2 || true
+      return 1
+    }
+  done
+}
+
+ready_files_run() { # DIRECTORY VERSION
+  local live="$1/live"
+  ready_libraries_found "$1" "$1/kde-whisper" || return 1
+  if [[ "$WITH_LOCAL_STT" == 1 ]]; then
+    ready_libraries_found "$1/local-stt" "$1/local-stt/kwispr-local-stt" || return 1
+  fi
+  plan_live
+  [[ "$LIVE_PLANNED" == 1 ]] || return 0
+  ready_libraries_found "$live/bin/engine-lib" "$live/bin/kwispr-live" "$live/bin/kwispr-engine" || return 1
+  [[ "$("$live/bin/kwispr-live" --version 2>/dev/null)" == "kwispr-live $2" ]]
+}
+
+# Leaves the programs where the "existing" backend looks for them. Without them the
+# installer goes on and builds.
+take_ready_files() {
+  local version name url sum files
+  ready_files_wanted || return 0
+  version="$(<"$ROOT_DIR/VERSION")"
+  name="kwispr-$version-1-x86_64.pkg.tar.zst"
+  url="https://github.com/blockedby/kwispr/releases/download/v$version"
+  READY_WORK="$(mktemp -d)"
+  info "Downloading the ready programs of Kwispr $version"
+  ready_download "$url/SHA256SUMS" "$READY_WORK/SHA256SUMS"
+  sum="$(awk -v name="$name" '$2 == name || $2 == "*" name { print $1 }' "$READY_WORK/SHA256SUMS")"
+  if [[ -z "$sum" ]]; then
+    warn "This release has no ready programs for this computer: building them"
+    return 0
+  fi
+  ready_download "$url/$name" "$READY_WORK/$name"
+  printf '%s  %s\n' "$sum" "$READY_WORK/$name" | sha256sum --check --status --strict \
+    || fail "The checksum of $name does not match SHA256SUMS. Nothing was installed."
+  bsdtar -xf "$READY_WORK/$name" -C "$READY_WORK" usr/lib/kwispr \
+    || fail "Could not unpack $name. Nothing was installed."
+  rm -f "$READY_WORK/$name"
+  files="$READY_WORK/usr/lib/kwispr"
+  # As realtime/build-in-podman.sh leaves it.
+  mv "$files/live/lib/engine" "$files/live/bin/engine-lib" || fail "Unexpected contents of $name"
+  if ! ready_files_run "$files" "$version"; then
+    warn "The ready programs do not run on this computer: building them"
+    return 0
+  fi
+  KWISPR_KDE_BINARY="$files/kde-whisper"
+  KWISPR_LOCAL_STT_RELEASE_DIR="$files/local-stt"
+  KWISPR_LIVE_RELEASE_DIR="$files/live/bin"
+  KWISPR_LIVE_ONNXRUNTIME_DIR="$files/live/lib"
+  BUILD_BACKEND=existing
+  READY_FILES=1
+  ok "Ready programs downloaded and checked; nothing needs to be built"
 }
 
 prepare_native_arch_packages() {
@@ -926,11 +1020,12 @@ build_and_place_live() {
   ARCH_BUILD_PACKAGE_FILE=""
   ARCH_BUILD_CLEANUP_PENDING=0
   ARCH_RUNTIME_PLAN_FILE=""
+  READY_WORK=""
   LIVE_WORK="$(mktemp -d)"
   trap installer_exit EXIT
   # shellcheck source=realtime/scripts/live-lib.sh
   source "$ROOT_DIR/realtime/scripts/live-lib.sh"
-  [[ "$BUILD_BACKEND" == existing ]] || prepare_native_arch_packages live
+  [[ "$BUILD_BACKEND" == existing && "$READY_FILES" == 0 ]] || prepare_native_arch_packages live
   # Before the long build, so that a network problem shows at once.
   if [[ -n "${KWISPR_LIVE_ONNXRUNTIME_DIR:-}" ]]; then
     onnx="$KWISPR_LIVE_ONNXRUNTIME_DIR/libonnxruntime.so.1.32.0"
@@ -939,7 +1034,7 @@ build_and_place_live() {
     live_fetch_onnxruntime "$LIVE_WORK"
     onnx="$LIVE_WORK/libonnxruntime.so.1.32.0"
   fi
-  release="$(live_release_dir "$BUILD_BACKEND")"
+  release="${KWISPR_LIVE_RELEASE_DIR:-$(live_release_dir "$BUILD_BACKEND")}"
   if [[ "$BUILD_BACKEND" != existing ]]; then
     info "Building Kwispr Live. This takes a while: 15 minutes or more the first time on 4 cores."
     live_build "$ROOT_DIR" "$BUILD_BACKEND"
@@ -1013,7 +1108,7 @@ write_install_metadata() {
   KWISPR_INSTALL_WITH_LIVE="${WITH_LIVE:-$([[ "$LIVE_PLANNED" == 1 ]] && echo 1 || true)}" \
   KWISPR_INSTALL_LOCAL_STT_AUTOSTART="$LOCAL_STT_AUTOSTART" \
   KWISPR_INSTALL_TRAY_AUTOSTART="$TRAY_AUTOSTART" \
-  KWISPR_INSTALL_BUILD_BACKEND="$BUILD_BACKEND" \
+  KWISPR_INSTALL_BUILD_BACKEND="$RECORDED_BACKEND" \
   KWISPR_INSTALL_KEEP_BUILD_DEPS="$KEEP_BUILD_DEPS" \
   KWISPR_INSTALL_SYSTEMD_ACTIONS="$([[ "$NO_SYSTEMD_ACTIONS" == 1 ]] && echo 0 || echo 1)" \
   python3 <<'PY'
@@ -1115,6 +1210,7 @@ fi
 LOCAL_STT_AUTOSTART="${LOCAL_STT_AUTOSTART:-0}"
 
 resolve_build_backend
+take_ready_files
 prepare_native_arch_packages
 if [[ -n "$LOCAL_STT_HOST_OPTION$LOCAL_STT_PORT_OPTION$LOCAL_STT_URL_OPTION$LOCAL_STT_MODEL_OPTION" ]]; then
   command -v python3 >/dev/null 2>&1 || fail "python3 is required to validate Local STT options"
@@ -1133,7 +1229,7 @@ fi
 case "$BUILD_BACKEND" in
   host) build_on_host ;;
   podman) build_in_podman ;;
-  existing) info "Using existing build artifacts" ;;
+  existing) [[ "$READY_FILES" == 1 ]] || info "Using existing build artifacts" ;;
 esac
 
 if [[ "$BUILD_BACKEND" == host ]]; then

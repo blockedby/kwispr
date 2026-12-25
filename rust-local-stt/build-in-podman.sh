@@ -12,4 +12,5 @@ podman build "${podman_network_args[@]}" -t "$IMAGE" -f "$ROOT_DIR/rust-local-st
 podman run "${podman_network_args[@]}" --rm \
   -v "$ROOT_DIR:/work:Z" \
   -w /work/rust-local-stt \
+  -e CARGO_BUILD_JOBS -e CMAKE_BUILD_PARALLEL_LEVEL \
   "$IMAGE"

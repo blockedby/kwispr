@@ -155,6 +155,29 @@ the old copy of Live in place, and the next update tries again.
 This matters for the update from 1.1.x: the installed updater passes only the
 options it knows, so the new `install.sh` has to decide by itself.
 
+#### Updates of a source install
+
+An update builds nothing where the release's Arch package fits. The updater
+unpacks the source of the release and runs its `install.sh`
+(`KWISPR_UPDATE_PRESERVE_STT=1`), and on x86_64 with pacman that one:
+
+1. downloads `kwispr-<version>-1-x86_64.pkg.tar.zst` of the same release and
+   checks it against `SHA256SUMS`;
+2. unpacks `usr/lib/kwispr` into a temporary directory; pacman and root are not
+   involved, and the system is not touched;
+3. checks with `ldd` that every library the programs need is here in a version
+   they accept, and starts `kwispr-live --version`;
+4. installs the tray, the local STT server and Live from there, like artifacts of
+   `--build-backend existing`. `install.json` keeps the recorded backend.
+
+If the package is not in the release or its programs do not fit the computer, the
+recorded backend builds them, as everywhere else. A failed download or a wrong
+checksum stops the update before anything is installed; `install.sh` exits with
+75 after a failed download, and the updater reports a network error, which
+automatic updates try again. `KWISPR_UPDATE_BUILD=1`, in the environment or in
+`config.env`, always builds. An `install.sh` run by hand builds too: a checkout
+may differ from the release its `VERSION` names.
+
 `install.json` records `options.with_live` (`true` once asked for or installed,
 `false` for `--without-live`, absent while the computer cannot run it) and:
 
