@@ -133,6 +133,8 @@ impl Item {
 struct Items {
     list: Vec<Item>,
     next: u64,
+    /// Transcribed and not yet asked about.
+    finished: Vec<u64>,
 }
 
 struct Shared {
@@ -211,6 +213,14 @@ impl Queue {
 
     pub fn items(&self) -> Vec<Item> {
         self.shared.lock().list.clone()
+    }
+
+    /// The files transcribed since the last call.
+    pub fn take_finished(&self) -> Vec<Item> {
+        let mut items = self.shared.lock();
+        let ids = std::mem::take(&mut items.finished);
+        let done = items.list.iter().filter(|i| ids.contains(&i.id));
+        done.cloned().collect()
     }
 
     pub fn add(&self, path: PathBuf, model: Option<String>) {
@@ -622,6 +632,8 @@ fn work(shared: &Shared) {
                     item.remaining = None;
                 });
                 save(shared, id, run);
+                shared.lock().finished.push(id);
+                (shared.changed)();
             }
             // Cancelled or removed.
             Ok(false) => {}

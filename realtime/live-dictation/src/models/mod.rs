@@ -224,6 +224,11 @@ impl Library {
         self.kde = store::kde_models(&crate::config::config_home().join("kwispr/config.env"));
     }
 
+    /// Something is being downloaded.
+    pub fn busy(&self) -> bool {
+        self.status.iter().any(Status::busy)
+    }
+
     pub fn installed(&self, id: &str) -> bool {
         self.status(id) == Some(&Status::Installed)
     }

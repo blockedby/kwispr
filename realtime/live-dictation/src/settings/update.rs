@@ -1,8 +1,9 @@
 //! Versions: the control at the top of the window and the page where an update is
 //! agreed to, watched and followed by a restart.
 
+use super::history::card_row;
 use super::*;
-use crate::update::Stage;
+use crate::update::{Look as Checking, Stage};
 use models::Look;
 
 impl Settings {
@@ -25,6 +26,10 @@ impl Settings {
             }
             (Stage::Idle, None) => None,
         };
+        let news = label.is_some();
+        // With nothing new, the version itself leads to the page.
+        let label = label.or_else(|| update.covered.then(|| format!("{version}  ›")));
+        let version = (news || !update.covered).then_some(version);
         let open = label.map(|label| {
             self.pressable("update-open", colors, cx, |this, window, cx| {
                 this.show_page(Some(Sub::Update), window, cx)
@@ -35,11 +40,14 @@ impl Settings {
             .flex()
             .items_center()
             .whitespace_nowrap()
-            .bg(colors.raised)
             .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(colors.accent_text)
-            .hover(move |style| style.text_color(colors.text))
+            .when(news, |d| {
+                d.bg(colors.raised)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.accent_text)
+            })
+            .when(!news, |d| d.text_color(colors.muted))
+            .hover(move |style| style.bg(colors.raised).text_color(colors.text))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(label)
         });
@@ -47,13 +55,13 @@ impl Settings {
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(
+            .children(version.map(|version| {
                 div()
                     .text_size(px(12.))
                     .whitespace_nowrap()
                     .text_color(colors.muted)
-                    .child(version),
-            )
+                    .child(version)
+            }))
             .children(open)
     }
 
@@ -130,10 +138,25 @@ impl Settings {
                 actions.push(("install", "Обновить", Look::Primary));
                 actions.push(("later", "Не сейчас", Look::Quiet));
             }
-            (Stage::Idle, None) => lines.push(text(
-                colors.text,
-                format!("Новее версии {} ничего нет.", crate::VERSION),
-            )),
+            (Stage::Idle, None) => {
+                let version = crate::VERSION;
+                lines.push(match update.look {
+                    Checking::Never => text(colors.text, format!("Работает версия {version}.")),
+                    Checking::Running => {
+                        text(colors.muted, "Проверяю, нет ли новой версии…".into())
+                    }
+                    Checking::Failed => text(
+                        colors.text,
+                        "Не получилось проверить. Посмотрите, есть ли интернет.".into(),
+                    ),
+                    Checking::Done => {
+                        text(colors.text, format!("Новее версии {version} ничего нет."))
+                    }
+                });
+                if update.look != Checking::Running {
+                    actions.push(("check", "Проверить сейчас", Look::Plain));
+                }
+            }
         }
         let buttons: Vec<_> = actions
             .into_iter()
@@ -146,7 +169,8 @@ impl Settings {
                     cx,
                     move |this, window, cx| match id {
                         "install" => this.send(Event::InstallUpdate),
-                        "restart" => this.send(Event::Restart),
+                        "restart" => this.send(Event::Restart(true)),
+                        "check" => this.send(Event::CheckUpdate(true)),
                         _ => this.show_page(None, window, cx),
                     },
                 )
@@ -177,11 +201,43 @@ impl Settings {
             .when(!buttons.is_empty(), |card| {
                 card.child(div().flex().gap(px(8.)).children(buttons))
             });
+        let on = self.state.config.auto_update;
+        let switch = self.switch("auto-update", on, colors, cx, |on| {
+            Event::Change(Change::AutoUpdate(on))
+        });
+        // A package needs the user's password, so it cannot go in unasked.
+        let (label, hint) = if update.source {
+            (
+                "Обновлять автоматически",
+                "Новая версия соберётся в фоне, а программа перезапустится, \
+                 когда вы ей не пользуетесь.",
+            )
+        } else {
+            (
+                "Напоминать о новых версиях",
+                "Пакет ставит система, ей нужен пароль. Потом программа перезапустится сама.",
+            )
+        };
+        let (hint, color) = if on && update.forbidden {
+            (
+                "Не работает: проверка выключена в настройках старого Kwispr.",
+                colors.accent_text,
+            )
+        } else {
+            (hint, colors.muted)
+        };
+        let line = div()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(color)
+            .child(hint);
+        let automatic = card_row(label, line, switch, colors).mx(px(SIDE));
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(header)
             .child(card)
+            .child(automatic.mt(px(GAP)))
     }
 }

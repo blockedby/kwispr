@@ -38,6 +38,8 @@ pub enum Change {
     FileModel(String),
     FileSpeakers(bool),
     FilePeople(u32),
+    History(bool),
+    AutoUpdate(bool),
     /// The model that has just been loaded.
     Model(String),
 }
@@ -62,6 +64,8 @@ impl Change {
             Self::Compute(value) => config.compute = value,
             Self::Words(value) => config.words = value,
             Self::Remote(value) => config.remote = *value,
+            Self::History(value) => config.history = value,
+            Self::AutoUpdate(value) => config.auto_update = value,
             Self::Model(value) => config.model = value,
             Self::FileModel(value) => config.file_model = value,
             Self::FileSpeakers(value) => config.file_speakers = value,

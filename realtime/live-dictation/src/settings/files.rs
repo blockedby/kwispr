@@ -89,6 +89,35 @@ fn muted(colors: Palette, text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
+/// A card of the main page that leads to a page.
+fn tile(
+    width: f32,
+    title: &'static str,
+    line: gpui::Div,
+    button: impl IntoElement,
+    colors: Palette,
+) -> gpui::Div {
+    div()
+        .w(px(width))
+        .rounded(px(14.))
+        .bg(colors.surface)
+        .px(px(CARD_PADDING))
+        .py(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(line),
+        )
+        .child(button)
+}
+
 fn block(colors: Palette) -> gpui::Div {
     div()
         .mx(px(SIDE))
@@ -185,7 +214,7 @@ pub fn summary(items: &[Item]) -> Option<String> {
         None => return None,
     };
     if waiting > 0 {
-        line.push_str(&format!(" · ещё {waiting} в очереди"));
+        line.push_str(&format!(" · ещё {waiting}"));
     }
     Some(line)
 }
@@ -313,45 +342,47 @@ impl Settings {
         )
     }
 
-    /// The second thing the program does, on the main page: the way to the page of
-    /// files, how far the queue is, and a place to drop files on.
-    pub(super) fn files_card(&mut self, colors: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// What else the program has, on the main page: the ways to the files, with how far the
+    /// queue is and a place to drop files on, and to what was recognized before.
+    pub(super) fn tiles(
+        &mut self,
+        column: f32,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let queue = summary(&self.state.files);
         let running = queue.is_some();
-        let line =
-            queue.unwrap_or_else(|| "Перетащите сюда записи, голосовые или ролики".to_string());
+        let line = queue.unwrap_or_else(|| "Перетащите записи или ролики".into());
         let button = self.files_button(colors, cx);
-        let card = div()
-            .rounded(px(14.))
-            .bg(colors.surface)
-            .px(px(CARD_PADDING))
-            .py(px(10.))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Аудио и видео в текст"),
-                    )
-                    .child(muted(colors, line).when(running, |d| d.text_color(colors.accent_text))),
-            )
-            .child(button)
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.show_page(Some(Sub::Files), window, cx);
-                this.file(FileAction::Add(paths.paths().to_vec()));
-            }))
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(faded(colors.coral, 0.12)));
+        let files = tile(
+            column,
+            "Аудио и видео в текст",
+            muted(colors, line).when(running, |d| d.text_color(colors.accent_text)),
+            button,
+            colors,
+        )
+        .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+            this.show_page(Some(Sub::Files), window, cx);
+            this.file(FileAction::Add(paths.paths().to_vec()));
+        }))
+        .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(faded(colors.coral, 0.12)));
+        let open = self.button(
+            "history-open".into(),
+            "Открыть  ›",
+            Look::Plain,
+            colors,
+            cx,
+            |this, window, cx| this.show_page(Some(Sub::History), window, cx),
+        );
+        let line = self.history_line();
+        let history = tile(column, "История", muted(colors, line), open, colors);
         div()
             .px(px(SIDE))
             .pb(px(GAP))
-            .child(card)
+            .flex()
+            .gap(px(GAP))
+            .child(files)
+            .child(history)
             .into_any_element()
     }
 

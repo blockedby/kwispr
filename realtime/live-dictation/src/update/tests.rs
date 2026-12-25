@@ -47,7 +47,7 @@ impl Fake {
         };
         status.checked(check(&self.install()), "1.2.0");
         let offer = status.start().expect("an offer");
-        run(&self.install(), &offer, &self.dir, None, |step| {
+        run(&self.install(), &offer, &self.dir, None, false, |step| {
             status.step(step)
         });
         status
@@ -98,16 +98,18 @@ fn no_network_keeps_what_was_known() {
     let offline = r#"{"status":"error","message":"Update check failed: network error"}"#;
     let mut status = checked(&Fake::new("new-then-offline", AVAILABLE, &[]));
     let before = status.clone();
+    let known = |status: &Status| (status.offer.clone(), status.stage.clone());
     status.checked(
         check(&Fake::new("offline", offline, &[]).install()),
         "1.2.0",
     );
-    assert_eq!(status, before);
+    assert_eq!(known(&status), known(&before));
+    assert_eq!((before.look, status.look), (Look::Done, Look::Failed));
     status.checked(
         check(&stand_in(&["/nonexistent/kwispr".as_ref()], false)),
         "1.2.0",
     );
-    assert_eq!(status, before);
+    assert_eq!(known(&status), known(&before));
 }
 
 #[test]
@@ -268,6 +270,7 @@ fn the_update_gets_a_scope_of_its_own() {
         &offer,
         Path::new("/c/s"),
         Some(Path::new("/usr/bin/systemd-run")),
+        false,
     );
     assert_eq!(
         words.join(" ".as_ref()),
@@ -283,7 +286,7 @@ fn a_source_install_is_updated_as_the_tray_does_it() {
         fingerprint: "abc".into(),
     };
     let install = stand_in(&["/home/u/.local/bin/kwispr".as_ref()], true);
-    let words = install_command(&install, &offer, Path::new("/c/s"), None);
+    let words = install_command(&install, &offer, Path::new("/c/s"), None, false);
     assert_eq!(
         words.join(" ".as_ref()),
         "/home/u/.local/bin/kwispr update --yes --version 1.2.1 --status-file /c/s \
@@ -291,4 +294,73 @@ fn a_source_install_is_updated_as_the_tray_does_it() {
     );
     let unknown = r#"{"status":"unknown","method":"source","latest":"1.2.1"}"#;
     assert!(matches!(parse_check(unknown), Checked::Available { .. }));
+}
+
+#[test]
+fn an_update_nobody_asked_for_is_gentle_and_asks_for_no_password() {
+    let offer = Offer {
+        version: "1.2.1".into(),
+        fingerprint: String::new(),
+    };
+    let install = stand_in(&["/home/u/.local/bin/kwispr".as_ref()], true);
+    let words = install_command(&install, &offer, Path::new("/c/s"), None, true);
+    assert_eq!(
+        words.join(" ".as_ref()),
+        "nice -n 19 /home/u/.local/bin/kwispr update --yes --version 1.2.1 --status-file /c/s"
+    );
+}
+
+#[test]
+fn a_source_install_updates_itself_and_a_package_asks_first() {
+    let mut status = checked(&Fake::new("plan", AVAILABLE, &[]));
+    let mut memory = Memory::default();
+    assert_eq!(status.plan(&memory), Plan::Remind("1.2.1".into()));
+    memory.reminded = "1.2.1".into();
+    assert_eq!(status.plan(&memory), Plan::Nothing);
+
+    status.source = true;
+    assert_eq!(status.plan(&memory), Plan::Install);
+    // What did not build once would only heat the room every day.
+    memory.failed = "1.2.1".into();
+    assert_eq!(status.plan(&memory), Plan::Nothing);
+    memory.failed = "1.2.0".into();
+    let offer = status.start().unwrap();
+    assert_eq!(status.plan(&memory), Plan::Nothing);
+    status.step(Step::Done(Err("Update failed: network error: x".into())));
+    // Not at once, or a dead network would be asked without end.
+    assert_eq!(status.plan(&memory), Plan::Nothing);
+    status.resting = false;
+    assert_eq!(status.plan(&memory), Plan::Install);
+    assert_eq!(status.start(), Some(offer));
+    status.step(Step::Done(Ok(())));
+    assert_eq!(status.plan(&memory), Plan::Restart("1.2.1".into()));
+}
+
+#[test]
+fn only_the_program_that_came_with_the_update_is_restarted_into() {
+    let dir = std::env::temp_dir().join(format!("kwispr-arrived-{}", std::process::id()));
+    let install = Install {
+        command: Vec::new(),
+        // Prints its argument: any program that answers something else.
+        program: "/bin/echo".into(),
+        source: true,
+    };
+    assert!(!arrived(&install, "1.2.1"));
+    let gone = Install {
+        program: dir.join("none"),
+        ..install
+    };
+    assert!(!arrived(&gone, "1.2.1"));
+}
+
+#[test]
+fn a_bad_network_is_no_reason_to_give_a_version_up() {
+    assert!(passing("Update failed: network error: timed out"));
+    assert!(passing(
+        "Update failed: another Kwispr update is already running"
+    ));
+    assert!(!passing(
+        "Update failed: the installer failed with exit status 1"
+    ));
+    assert!(!passing("stopped without a result"));
 }

@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config;
@@ -24,6 +25,8 @@ pub const FIRST_CHECK: Duration = Duration::from_secs(20);
 pub const NEXT_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
 /// A check that fell on a dictation waits this long.
 pub const BUSY_WAIT: Duration = Duration::from_secs(60);
+/// Another updater is at work; look again after this long.
+pub const OTHER_WAIT: Duration = Duration::from_secs(10 * 60);
 const CHECK_LIMIT: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(400);
 /// Lines of the installer's output that are kept.
@@ -97,6 +100,52 @@ fn checks_allowed(file: &str) -> bool {
 
 pub fn checks_enabled() -> bool {
     std::fs::read_to_string(kwispr_config()).map_or(true, |text| checks_allowed(&text))
+}
+
+/// What automatic updating has to know the next time the app runs.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Memory {
+    /// The version that could not be installed here; only the user tries it again.
+    pub failed: String,
+    /// The version the user has been reminded of.
+    pub reminded: String,
+}
+
+impl Memory {
+    fn path() -> PathBuf {
+        config::state_dir().join("update.json")
+    }
+
+    pub fn load() -> Self {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let path = Self::path();
+        let text = serde_json::to_string(self).expect("two strings serialize");
+        let folder = path.parent().expect("a file in a directory");
+        if let Err(error) =
+            std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&path, text))
+        {
+            log::warn!("{}: {error}", path.display());
+        }
+    }
+}
+
+/// What automatic updating does about a check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    Nothing,
+    /// Nobody has to be asked.
+    Install,
+    /// The system wants a password, so the user has to agree first.
+    Remind(String),
+    /// The installed program is newer than this one.
+    Restart(String),
 }
 
 /// `MAJOR.MINOR.PATCH`, as the updater accepts it.
@@ -228,11 +277,15 @@ fn install_command(
     offer: &Offer,
     status: &Path,
     systemd_run: Option<&Path>,
+    by_itself: bool,
 ) -> Vec<OsString> {
     let mut command: Vec<OsString> = Vec::new();
     if let Some(systemd_run) = systemd_run {
         command.push(systemd_run.into());
         command.extend(["--user", "--scope", "--quiet", "--collect", "--"].map(OsString::from));
+    }
+    if by_itself {
+        command.extend(["nice", "-n", "19"].map(OsString::from));
     }
     command.extend_from_slice(&install.command);
     command.extend(
@@ -246,8 +299,9 @@ fn install_command(
         .map(Into::into),
     );
     command.push(status.into());
-    // As the tray does: the build may need packages, asked for in a graphical dialog.
-    if install.source {
+    // As the tray does: the build may need packages, asked for in a graphical dialog. No
+    // dialog comes up unasked.
+    if install.source && !by_itself {
         command.push("--allow-package-install".into());
     }
     if !offer.fingerprint.is_empty() {
@@ -279,12 +333,14 @@ fn parse_step(line: &str) -> Option<Step> {
         .or_else(|| text("log").map(Step::Log))
 }
 
-/// Runs the update and reports every step; the last one is always `Done`.
+/// Runs the update and reports every step; the last one is always `Done`. One that nobody
+/// asked for (`by_itself`) leaves most of the processor alone.
 pub fn run(
     install: &Install,
     offer: &Offer,
     cache: &Path,
     systemd_run: Option<&Path>,
+    by_itself: bool,
     mut report: impl FnMut(Step),
 ) {
     // Its own file: the updater empties it before it takes the lock, so sharing the
@@ -292,8 +348,16 @@ pub fn run(
     let status = cache.join("live-update-status.jsonl");
     let _ = std::fs::create_dir_all(cache);
     let _ = std::fs::remove_file(&status);
-    let words = install_command(install, offer, &status, systemd_run);
+    let words = install_command(install, offer, &status, systemd_run, by_itself);
     let mut command = Command::new(&words[0]);
+    if by_itself {
+        // A build in a container has a control group of its own, where `nice` counts little.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let jobs = (threads / 4).clamp(1, 4).to_string();
+        for variable in ["JOBS", "CARGO_BUILD_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL"] {
+            command.env(variable, &jobs);
+        }
+    }
     command
         .args(&words[1..])
         .stdin(Stdio::null())
@@ -332,6 +396,41 @@ pub fn run(
     }
 }
 
+/// A failure that says nothing about the version: the next try may go well.
+pub fn passing(message: &str) -> bool {
+    [
+        "network error",
+        "HTTP status",
+        "download of",
+        "ended after",
+        "already running",
+        "the latest release is now",
+        "changed",
+    ]
+    .iter()
+    .any(|part| message.contains(part))
+}
+
+/// Shows a desktop notification with a button and waits for it to go away. Whether the
+/// button was pressed.
+pub fn remind(version: &str) -> bool {
+    let shown = Command::new("notify-send")
+        .args(["--app-name=Kwispr Live", "--icon=kwispr-live"])
+        .arg("--action=update=Обновить")
+        .arg(format!("Вышла версия {version}"))
+        .arg("Система спросит пароль, чтобы её установить.")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match shown {
+        Ok(output) => output.stdout.trim_ascii() == b"update",
+        Err(error) => {
+            log::info!("no notification: {error}");
+            false
+        }
+    }
+}
+
 /// The updater's reason in plain words.
 fn explain(message: &str) -> &'static str {
     let has = |part: &str| message.contains(part);
@@ -360,7 +459,7 @@ fn phase_words(phase: &str, source: bool) -> &'static str {
         "downloading" => "Скачиваю новую версию…",
         "verifying" => "Проверяю скачанный файл…",
         "installing" if source => {
-            "Собираю и устанавливаю на этом компьютере. Это занимает 10–30 минут."
+            "Собираю и устанавливаю на этом компьютере. Это долго: от 10 минут до часа."
         }
         "installing" => "Устанавливаю. Система может спросить пароль.",
         _ => "Сверяюсь с GitHub…",
@@ -385,6 +484,16 @@ pub enum Stage {
     Installed { version: String },
 }
 
+/// The last look for a newer version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Look {
+    #[default]
+    Never,
+    Running,
+    Failed,
+    Done,
+}
+
 /// What the window and the tray show about versions.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Status {
@@ -394,10 +503,19 @@ pub struct Status {
     pub source: bool,
     pub offer: Option<Offer>,
     pub stage: Stage,
+    pub look: Look,
+    /// The settings of the older Kwispr forbid looking by itself.
+    pub forbidden: bool,
+    /// An update has failed; nothing is tried by itself until the next daily check.
+    pub resting: bool,
 }
 
 impl Status {
     pub fn checked(&mut self, checked: Checked, running: &str) {
+        self.look = match checked {
+            Checked::Failed(_) => Look::Failed,
+            _ => Look::Done,
+        };
         if matches!(self.stage, Stage::Running { .. }) {
             return;
         }
@@ -423,6 +541,25 @@ impl Status {
                 self.stage = Stage::Idle;
             }
             self.offer = offer;
+        }
+    }
+
+    /// What to do without being asked, after a check or an update.
+    pub fn plan(&self, memory: &Memory) -> Plan {
+        match (&self.stage, &self.offer) {
+            (Stage::Running { .. }, _) => Plan::Nothing,
+            (Stage::Installed { version }, _) => Plan::Restart(version.clone()),
+            (_, Some(offer)) if self.source => {
+                if self.resting || memory.failed == offer.version {
+                    Plan::Nothing
+                } else {
+                    Plan::Install
+                }
+            }
+            (_, Some(offer)) if memory.reminded != offer.version => {
+                Plan::Remind(offer.version.clone())
+            }
+            _ => Plan::Nothing,
         }
     }
 
@@ -472,6 +609,7 @@ impl Status {
                 self.stage = Stage::Installed { version };
             }
             Step::Done(Err(message)) => {
+                self.resting = true;
                 let mut details = std::mem::take(log);
                 details.push(message.clone());
                 self.fail(explain(&message), details);
@@ -490,6 +628,17 @@ impl Status {
             _ => None,
         }
     }
+}
+
+/// Whether the program that a restart would run is that version: the rest of Kwispr may
+/// have been updated without it.
+pub fn arrived(install: &Install, version: &str) -> bool {
+    Command::new(&install.program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| out.stdout.trim_ascii() == format!("kwispr-live {version}").as_bytes())
 }
 
 /// Starts the program anew once this process has gone. It runs as a service of its

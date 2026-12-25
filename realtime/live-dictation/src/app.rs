@@ -24,6 +24,7 @@ use crate::{
     control,
     devices::{self, Device},
     files::{self, media::Tools, text},
+    history::{self, History},
     hotkey, http, lan,
     models::{
         self, Library, Report,
@@ -32,7 +33,7 @@ use crate::{
     },
     options::{Change, Options},
     overlay::{self, Status, View},
-    paste::Paster,
+    paste::{Job, Paster},
     quiet::Quiet,
     recognizer::{Output, Recognizer, Text, loader},
     refine::{self, Refiner},
@@ -40,7 +41,7 @@ use crate::{
     settings::{self, FileAction, Settings},
     state::{Activity, Effect, Input, Machine},
     theme, tray,
-    update::{self, Checked, Step},
+    update::{self, Checked, Plan, Step},
     words::Vocabulary,
 };
 
@@ -95,12 +96,21 @@ pub enum Event {
     ShowUpdate,
     /// Time for the daily look for a newer version.
     UpdateTick,
+    /// Look now; `true` when the user asked.
+    CheckUpdate(bool),
     UpdateChecked(Checked),
+    /// Time to see again whether an update can go on by itself.
+    AutoUpdate,
     /// The user agreed to the offered version.
     InstallUpdate,
     UpdateStep(Step),
-    /// Start the installed program in place of this one.
-    Restart,
+    /// Start the installed program in place of this one, `true` with its window.
+    Restart(bool),
+    /// The last recognized text to the clipboard.
+    CopyLast,
+    CopyFailed(String),
+    /// One text leaves the history, or all of them.
+    Forget(Option<u64>),
     /// The window, on the page of files.
     ShowFiles,
     File(FileAction),
@@ -146,6 +156,8 @@ const SILENT_SOURCE: Duration = Duration::from_secs(3);
 /// The microphone check turns itself off.
 const METER_LIMIT: Duration = Duration::from_secs(5);
 const METER_FRAME: Duration = Duration::from_millis(50);
+/// The app restarts by itself only after nobody has used it for this long.
+const UNUSED: Duration = Duration::from_secs(3 * 60);
 /// How long the compositor gets to focus a window that was asked for again.
 const RAISE: Duration = Duration::from_millis(300);
 
@@ -192,7 +204,10 @@ struct Dictation {
     second: Option<(u64, String, Instant)>,
     overlay: overlay::Controller,
     tray: Option<ksni::blocking::Handle<tray::Tray>>,
-    paster: mpsc::Sender<(u64, String, PasteMethod)>,
+    paster: mpsc::Sender<Job>,
+    history: History,
+    /// When something last happened to a dictation.
+    dictated: Instant,
     capture: Option<(u64, Capture, Arc<AtomicBool>)>,
     quiet: Quiet,
     text: Text,
@@ -237,7 +252,8 @@ struct Dictation {
     /// The installation to update; `None` for a copy no updater covers.
     install: Option<update::Install>,
     update: update::Status,
-    checking: bool,
+    /// An `AutoUpdate` is on its way.
+    waiting: bool,
     /// Requests for the update page, and whether the latest window wish was one.
     updates_asked: u64,
     update_wanted: bool,
@@ -547,6 +563,7 @@ impl Dictation {
                 self.loading.clone().or_else(|| self.model.clone())
             },
             retry: wanted.remote.enabled && self.remote.requests.can_retry(),
+            last: self.history.last().is_some(),
         }
     }
 
@@ -554,6 +571,8 @@ impl Dictation {
         settings::State {
             config: self.options.wanted.clone(),
             files: self.files.items(),
+            history: self.history.entries(),
+            history_failed: self.history.failed(),
             show_files: self.show_files,
             devices: self.devices.clone(),
             autostart: self.autostart,
@@ -805,7 +824,9 @@ impl Dictation {
         self.reload();
         self.library.refresh();
         self.access.retry();
-        if !update::checks_enabled() {
+        self.history.tidy(history::now());
+        self.update.forbidden = !update::checks_enabled();
+        if self.update.forbidden {
             self.update.offer = None;
         }
         self.autostart = autostart::enabled();
@@ -1109,6 +1130,11 @@ impl Dictation {
     }
 
     fn effect(&mut self, effect: Effect, cx: &mut AsyncApp) {
+        self.dictated = Instant::now();
+        // Before the paste, which may fail.
+        if let Effect::Paste { text, .. } = &effect {
+            self.keep(text, None);
+        }
         match effect {
             Effect::Start(id) => {
                 self.stop_meter();
@@ -1155,7 +1181,8 @@ impl Dictation {
                     let view = View::text(&text, text.clone(), Status::Finishing);
                     self.show(view, cx);
                 }
-                let _ = self.paster.send((id, text, self.options.active.paste));
+                let method = self.options.active.paste;
+                let _ = self.paster.send(Job::Paste(id, text, method));
             }
             Effect::Hide => match self.remote.aside.take() {
                 Some(aside) => self.error(aside, cx),
@@ -1163,6 +1190,11 @@ impl Dictation {
             },
             Effect::Error(message) => self.error(message, cx),
         }
+    }
+
+    fn keep(&mut self, text: &str, file: Option<String>) {
+        let keep = self.options.wanted.history;
+        self.history.add(text, file, history::now(), keep);
     }
 
     fn settings_focused(&self, cx: &mut AsyncApp) -> bool {
@@ -1239,16 +1271,19 @@ impl Dictation {
         }
     }
 
-    /// Asks the updater in the background, unless the user turned checks off.
-    fn check_update(&mut self) {
-        if !update::checks_enabled() {
+    /// Asks the updater in the background, unless the user turned checks off and does not
+    /// ask for this one.
+    fn check_update(&mut self, asked: bool) {
+        self.update.forbidden = !update::checks_enabled();
+        if self.update.forbidden && !asked {
             self.update.offer = None;
             return;
         }
-        let Some(install) = self.install.clone().filter(|_| !self.checking) else {
+        let running = self.update.look == update::Look::Running;
+        let Some(install) = self.install.clone().filter(|_| !running) else {
             return;
         };
-        self.checking = true;
+        self.update.look = update::Look::Running;
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             let _ = sender.unbounded_send(Event::UpdateChecked(update::check(&install)));
@@ -1256,7 +1291,6 @@ impl Dictation {
     }
 
     fn update_checked(&mut self, checked: Checked) {
-        self.checking = false;
         match &checked {
             Checked::Failed(why) => log::info!("update check failed: {why}"),
             checked => log::info!("update check: {checked:?}"),
@@ -1264,7 +1298,66 @@ impl Dictation {
         self.update.checked(checked, crate::VERSION);
     }
 
-    fn install_update(&mut self) {
+    /// Nobody would notice a restart: nothing is dictated, transcribed or downloaded, no
+    /// window is open and no other program has asked for anything lately.
+    fn unused(&self) -> bool {
+        self.machine.is_idle()
+            && self.dictated.elapsed() >= UNUSED
+            && self.window.get().is_none()
+            && !self.opening.get()
+            && self.loading.is_none()
+            && !self.files.items().iter().any(|file| file.active())
+            && !self.library.busy()
+            && self.service.unused_for(UNUSED)
+    }
+
+    /// Carries an update on without the user, as far as that goes.
+    fn auto_update(&mut self, cx: &mut AsyncApp) {
+        if !self.options.wanted.auto_update || self.update.forbidden {
+            return;
+        }
+        let Some(install) = self.install.clone() else {
+            return;
+        };
+        let mut memory = update::Memory::load();
+        let again = match self.update.plan(&memory) {
+            Plan::Nothing => return,
+            Plan::Remind(version) => {
+                memory.reminded.clone_from(&version);
+                memory.save();
+                let sender = self.sender.clone();
+                std::thread::spawn(move || {
+                    if update::remind(&version) {
+                        let _ = sender.unbounded_send(Event::InstallUpdate);
+                    }
+                });
+                return;
+            }
+            Plan::Install if update::running_elsewhere(&update::cache_dir()) => {
+                // What it installs is news by then.
+                self.after(update::OTHER_WAIT, Event::CheckUpdate(false), cx);
+                return;
+            }
+            Plan::Install if self.machine.is_idle() => {
+                self.install_update(true);
+                return;
+            }
+            Plan::Restart(version) if self.unused() => {
+                if update::arrived(&install, &version) {
+                    let _ = self.sender.unbounded_send(Event::Restart(false));
+                } else {
+                    log::info!("{version} came without a new kwispr-live: no restart");
+                }
+                return;
+            }
+            Plan::Install | Plan::Restart(_) => update::BUSY_WAIT,
+        };
+        if !std::mem::replace(&mut self.waiting, true) {
+            self.after(again, Event::AutoUpdate, cx);
+        }
+    }
+
+    fn install_update(&mut self, by_itself: bool) {
         // The password dialog would take the text of a dictation.
         if !self.machine.is_idle() {
             return;
@@ -1290,6 +1383,7 @@ impl Dictation {
                 &offer,
                 &cache,
                 update::systemd_run().as_deref(),
+                by_itself,
                 |step| {
                     let _ = sender.unbounded_send(Event::UpdateStep(step));
                 },
@@ -1301,16 +1395,24 @@ impl Dictation {
         let failed = matches!(step, Step::Done(Err(_)));
         if let Step::Done(result) = &step {
             log::info!("update finished: {result:?}");
+            if let (Err(message), update::Stage::Running { version, .. }) =
+                (result, &self.update.stage)
+                && !update::passing(message)
+            {
+                let mut memory = update::Memory::load();
+                memory.failed.clone_from(version);
+                memory.save();
+            }
         }
         self.update.step(step);
         // The offer may be stale: another program may have updated the package.
         if failed {
-            self.check_update();
+            self.check_update(false);
         }
     }
 
     /// Whether the app may give way to a new copy of itself.
-    fn restart(&mut self) -> bool {
+    fn restart(&mut self, window: bool) -> bool {
         // The queue of files does not outlive the process.
         if !self.machine.is_idle() || self.files.items().iter().any(|file| file.active()) {
             return false;
@@ -1319,7 +1421,7 @@ impl Dictation {
         if self.path != Config::default_path() {
             arguments.extend(["--config".into(), self.path.clone().into()]);
         }
-        arguments.push("--settings".into());
+        arguments.push(if window { "--settings" } else { "--background" }.into());
         let Some(install) = &self.install else {
             return false;
         };
@@ -1369,7 +1471,22 @@ impl Dictation {
                     self.error(message, cx);
                 }
             }
-            Event::Change(change) => self.change(change),
+            Event::Change(change) => {
+                let follow = change == Change::AutoUpdate(true);
+                self.change(change);
+                if follow {
+                    self.update.resting = false;
+                    self.check_update(false);
+                }
+            }
+            Event::CopyLast => {
+                if let Some(text) = self.history.last() {
+                    let _ = self.paster.send(Job::Copy(text.to_owned()));
+                }
+            }
+            Event::CopyFailed(message) => self.error(message, cx),
+            Event::Forget(Some(id)) => self.history.forget(id),
+            Event::Forget(None) => self.history.clear(),
             Event::Remote(id, result) => self.answered(id, result, cx),
             Event::SetRemote(settings) => self.set_remote(settings),
             Event::CheckRemote => self.check_remote(),
@@ -1415,6 +1532,10 @@ impl Dictation {
             Event::Devices(devices) => self.devices = Some(devices),
             Event::ShowSettings => {
                 self.update_wanted = false;
+                // Asked for once, the page of files is not where every later window opens.
+                if self.window.get().is_none() {
+                    self.show_files = 0;
+                }
                 self.show_settings(cx);
             }
             Event::ShowUpdate => {
@@ -1424,18 +1545,33 @@ impl Dictation {
             }
             Event::UpdateTick => {
                 let wait = if self.machine.is_idle() {
-                    self.check_update();
+                    self.update.resting = false;
+                    self.check_update(false);
                     update::NEXT_CHECK
                 } else {
                     update::BUSY_WAIT
                 };
                 self.after(wait, Event::UpdateTick, cx);
             }
-            Event::UpdateChecked(checked) => self.update_checked(checked),
-            Event::InstallUpdate => self.install_update(),
-            Event::UpdateStep(step) => self.update_step(step),
+            Event::CheckUpdate(asked) => self.check_update(asked),
+            Event::UpdateChecked(checked) => {
+                self.update_checked(checked);
+                self.auto_update(cx);
+            }
+            Event::AutoUpdate => {
+                self.waiting = false;
+                self.auto_update(cx);
+            }
+            Event::InstallUpdate => self.install_update(false),
+            Event::UpdateStep(step) => {
+                let installed = step == Step::Done(Ok(()));
+                self.update_step(step);
+                if installed {
+                    self.auto_update(cx);
+                }
+            }
             // Handled by the loop, which has to end.
-            Event::Restart => {}
+            Event::Restart(_) => {}
             Event::RaiseCheck => self.check_raise(cx),
             Event::ShowFiles => {
                 self.show_files += 1;
@@ -1465,7 +1601,12 @@ impl Dictation {
                 FileAction::Forget(name) => self.files.forget(name.as_deref()),
                 FileAction::Move(id, phrases, speaker) => self.files.assign(id, phrases, speaker),
             },
-            Event::FilesChanged => {}
+            Event::FilesChanged => {
+                for file in self.files.take_finished() {
+                    let text = text::plain(&file.phrases, &file.names, &self.vocabulary, false);
+                    self.keep(&text, Some(file.name));
+                }
+            }
             Event::SettingsOpened => {}
             Event::SettingsActivated => {
                 self.reload();
@@ -1668,17 +1809,26 @@ pub fn run(
         },
     );
 
-    let (paster, jobs) = mpsc::channel::<(u64, String, PasteMethod)>();
+    let (paster, jobs) = mpsc::channel::<Job>();
     let results = sender.clone();
     std::thread::Builder::new()
         .name("paste".into())
         .spawn(move || {
             let mut paster = Paster::new();
-            for (id, text, method) in jobs {
-                let started = Instant::now();
-                let error = paster.paste(&text, method).err();
-                log::info!("paste step took {} ms", started.elapsed().as_millis());
-                let _ = results.unbounded_send(Event::Input(Input::Pasted { id, error }));
+            for job in jobs {
+                match job {
+                    Job::Paste(id, text, method) => {
+                        let started = Instant::now();
+                        let error = paster.paste(&text, method).err();
+                        log::info!("paste step took {} ms", started.elapsed().as_millis());
+                        let _ = results.unbounded_send(Event::Input(Input::Pasted { id, error }));
+                    }
+                    Job::Copy(text) => {
+                        if let Err(message) = paster.paste(&text, PasteMethod::None) {
+                            let _ = results.unbounded_send(Event::CopyFailed(message));
+                        }
+                    }
+                }
             }
         })
         .map_err(|e| e.to_string())?;
@@ -1695,6 +1845,7 @@ pub fn run(
         model: None,
         update: None,
         retry: false,
+        last: false,
     };
     let install = update::this_install();
     let tray = tray::spawn(sender.clone(), tray_view.clone());
@@ -1732,6 +1883,8 @@ pub fn run(
                 overlay: Default::default(),
                 tray,
                 paster,
+                history: History::load(history::default_path(), history::now()),
+                dictated: Instant::now(),
                 capture: None,
                 quiet: Quiet::new(),
                 text: Text::default(),
@@ -1770,7 +1923,7 @@ pub fn run(
                     ..Default::default()
                 },
                 install,
-                checking: false,
+                waiting: false,
                 updates_asked: 0,
                 update_wanted: false,
             };
@@ -1801,7 +1954,7 @@ pub fn run(
                     };
                     let Some(event) = event else { break };
                     if matches!(event, Event::Quit)
-                        || matches!(event, Event::Restart) && dictation.restart()
+                        || matches!(event, Event::Restart(window) if dictation.restart(window))
                     {
                         break;
                     }
