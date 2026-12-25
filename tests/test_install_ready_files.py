@@ -6,7 +6,10 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import socket
+import ssl
 import subprocess
+import threading
 import unittest
 from pathlib import Path
 
@@ -141,6 +144,52 @@ class ReadyFilesTest(unittest.TestCase):
         self.assertEqual(self.recorded()["options"]["build_backend"], "podman")
         args = updater.source_install_args(updater.load_installation(self.metadata))
         self.assertEqual(args[args.index("--build-backend") + 1], "podman")
+
+    def drop_connections(self) -> list[str]:
+        """Has the real curl ask a server that drops the first connection and then half a file."""
+        key, cert = self.root / "key.pem", self.root / "cert.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                        "-nodes", "-days", "2", "-subj", "/CN=github.com", "-addext",
+                        "subjectAltName=DNS:github.com", "-keyout", str(key), "-out", str(cert)],
+                       check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        served: list[str] = []
+
+        def serve() -> None:
+            while True:
+                try:
+                    connection, _ = listener.accept()
+                except OSError:
+                    return
+                if not served:
+                    served.append("dropped")
+                    connection.close()
+                    continue
+                with context.wrap_socket(connection, server_side=True) as client:
+                    name = client.recv(65536).split()[1].decode().rsplit("/", 1)[1]
+                    body = (self.release / name).read_bytes()
+                    half = name == PACKAGE and "half" not in served
+                    served.append("half" if half else name)
+                    client.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body)
+                                   + (body[:len(body) // 2] if half else body))
+
+        threading.Thread(target=serve, daemon=True).start()
+        self.tool("curl", f"#!/bin/sh\nexec '{shutil.which('curl')}' --noproxy '*' --cacert '{cert}' "
+                          f"--connect-to github.com:443:127.0.0.1:{listener.getsockname()[1]} \"$@\"\n")
+        return served
+
+    @unittest.skipUnless(shutil.which("openssl"), "makes the certificate of the test server")
+    def test_dropped_connections_are_tried_again(self) -> None:
+        self.developer_copy()
+        served = self.drop_connections()
+        result = self.update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(served, ["dropped", "SHA256SUMS", "half", PACKAGE])
+        self.assertFalse(self.built.exists())
+        self.assertEqual((self.live / "bin/kwispr-engine").read_text(), "ready engine\n")
 
     def test_no_download_stops_the_update_and_is_worth_another_try(self) -> None:
         self.developer_copy()

@@ -396,8 +396,9 @@ ready_files_wanted() {
 }
 
 ready_download() { # URL FILE
-  curl -fL --proto '=https' --retry 3 --connect-timeout 20 --speed-limit 1000 --speed-time 60 \
-    -sS -o "$2" "$1" && return
+  # By itself, --retry leaves out dropped connections.
+  curl -fL --proto '=https' --retry 3 --retry-all-errors --connect-timeout 20 \
+    --speed-limit 1000 --speed-time 60 -sS -o "$2" "$1" && return
   warn "Could not download $1. Nothing was installed."
   exit 75 # kwispr-update.py: worth another try later
 }

@@ -36,7 +36,7 @@ live_fetch_onnxruntime() { # DIR
   local tgz=${ORT_TGZ:-}
   if [[ -z $tgz ]]; then
     tgz=$1/$LIVE_ORT.tgz
-    curl -fL --retry 3 -sS -o "$tgz" "$LIVE_ORT_URL"
+    curl -fL --retry 3 --retry-all-errors -sS -o "$tgz" "$LIVE_ORT_URL"
   fi
   echo "$LIVE_ORT_SHA256  $tgz" | sha256sum --check --quiet --strict
   tar -xzf "$tgz" -C "$1" "$LIVE_ORT/lib/libonnxruntime.so.1.32.0"
