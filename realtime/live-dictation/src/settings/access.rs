@@ -61,6 +61,18 @@ fn client_button(kind: &str, client: Client) -> String {
     format!("client-{kind}-{index}")
 }
 
+/// What stands in the place of our entry.
+fn other(command: Option<&str>, arguments: Option<&str>) -> String {
+    match (command, arguments) {
+        (_, Some("")) => "Ошибка в настройке kwispr: в конце команды нет «mcp»".into(),
+        (_, Some(wrong)) => {
+            format!("Ошибка в настройке kwispr: «{wrong}» вместо «mcp» в конце команды")
+        }
+        (Some(command), None) => format!("kwispr уже настроен на другое: {command}"),
+        (None, None) => "kwispr уже настроен на другое".into(),
+    }
+}
+
 impl Settings {
     /// Asks every client for its state. Not on a timer: the question starts our server.
     fn ask_clients(&mut self, cx: &mut Context<Self>) {
@@ -626,12 +638,8 @@ impl Settings {
             (_, Some(true)) => ("Подключаю…".to_string(), false),
             (_, Some(false)) => ("Отключаю…".to_string(), false),
             (Ok(Status::Connected), _) => ("Подключён".to_string(), false),
-            (Ok(Status::Other { command }), _) => {
-                let what = match command {
-                    Some(command) => format!(": {command}"),
-                    None => String::new(),
-                };
-                (format!("kwispr уже настроен на другое{what}"), true)
+            (Ok(Status::Other { command, arguments }), _) => {
+                (other(command.as_deref(), arguments.as_deref()), true)
             }
             (Ok(_), _) => ("Не подключён".to_string(), false),
             (Err(error), _) => (error.to_string(), true),

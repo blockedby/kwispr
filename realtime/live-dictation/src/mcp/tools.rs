@@ -31,25 +31,29 @@ const PATIENCE: Duration = Duration::from_secs(10 * 60);
 const BOUNDARY: &str = "kwispr-mcp-4f1d9a7c2b8e4e0a9d6c3b5a7e1f0c28";
 
 pub struct Setup {
-    /// The private socket of the app.
+    /// The private socket of the app, there only while its MCP switch is on.
     socket: Option<PathBuf>,
+    /// The one it has whenever it runs.
+    control: Option<PathBuf>,
     ffmpeg: OsString,
     ffprobe: OsString,
 }
 
 impl Setup {
-    pub fn new(socket: Option<PathBuf>) -> Self {
+    pub fn new(socket: Option<PathBuf>, control: Option<PathBuf>) -> Self {
         Self {
             socket,
+            control,
             ffmpeg: "ffmpeg".into(),
             ffprobe: "ffprobe".into(),
         }
     }
 
     #[cfg(test)]
-    pub fn without_ffmpeg(socket: PathBuf) -> Self {
+    pub fn without_ffmpeg(socket: PathBuf, control: PathBuf) -> Self {
         Self {
             socket: Some(socket),
+            control: Some(control),
             ffmpeg: "/nonexistent/ffmpeg".into(),
             ffprobe: "/nonexistent/ffprobe".into(),
         }
@@ -153,7 +157,7 @@ pub fn call(
     };
     match tool {
         Tool::Models => {
-            let api = Api::reach(setup.socket.as_deref())?;
+            let api = Api::reach(setup)?;
             let models = api.models()?;
             Ok(vec![match models.split_first() {
                 None => "No speech model is installed. Ask the user to download one in the \
@@ -172,7 +176,7 @@ pub fn call(
             let path = text("path")?.ok_or("`path` is required")?;
             let fields = [("model", text("model")?), ("language", text("language")?)];
             let file = open(Path::new(path))?;
-            let api = Api::reach(setup.socket.as_deref())?;
+            let api = Api::reach(setup)?;
             transcribe(setup, &api, file, &fields, stop, progress)
         }
     }
@@ -408,21 +412,26 @@ fn transcribe(
 /// The app's API, over its private socket.
 struct Api {
     socket: PathBuf,
+    control: Option<PathBuf>,
 }
 
-const SWITCH_ON: &str = "Ask the user to start Kwispr Live, open «Доступ для программ» and switch \
-                         on «MCP для нейронок», then try again.";
+const NOT_RUNNING: &str = "Kwispr Live is not running. Ask the user to start it, then try again.";
+const SWITCHED_OFF: &str = "Kwispr Live is running, but its access for AI agents is off. Ask the \
+                            user to open «Доступ для программ» in the Kwispr Live window and \
+                            switch on «MCP для нейронок», then try again.";
+const SILENT: &str = "Kwispr Live is running, but it did not answer. Try again; if that does not \
+                      help, ask the user to restart it.";
 const LOST: &str = "the connection to Kwispr Live was lost.";
 /// For one answer: the longest part takes far less.
 const ANSWER: Duration = Duration::from_secs(30 * 60);
 
 impl Api {
     /// An error that tells what to turn on, unless the app answers.
-    fn reach(socket: Option<&Path>) -> Result<Arc<Self>, String> {
+    fn reach(setup: &Setup) -> Result<Arc<Self>, String> {
         let api = Self {
-            socket: socket
-                .ok_or("XDG_RUNTIME_DIR is not set, so Kwispr Live cannot be found")?
-                .to_owned(),
+            socket: (setup.socket.clone())
+                .ok_or("XDG_RUNTIME_DIR is not set, so Kwispr Live cannot be found")?,
+            control: setup.control.clone(),
         };
         let healthy = api
             .request("GET", "/health", None, &[], Duration::from_secs(5))
@@ -430,7 +439,19 @@ impl Api {
         if healthy {
             Ok(Arc::new(api))
         } else {
-            Err(format!("Kwispr Live does not answer. {SWITCH_ON}"))
+            Err(api.trouble().into())
+        }
+    }
+
+    /// Why there was no answer, and what the user can do about it.
+    fn trouble(&self) -> &'static str {
+        let open = |socket: &Path| UnixStream::connect(socket).is_ok();
+        if open(&self.socket) {
+            SILENT
+        } else if self.control.as_deref().is_some_and(open) {
+            SWITCHED_OFF
+        } else {
+            NOT_RUNNING
         }
     }
 
@@ -443,10 +464,14 @@ impl Api {
         body: &[u8],
         patience: Duration,
     ) -> Result<(u16, Value), String> {
-        let lost = |_: io::Error| format!("{LOST} {SWITCH_ON}");
-        let mut stream = UnixStream::connect(&self.socket).map_err(lost)?;
-        stream.set_read_timeout(Some(patience)).map_err(lost)?;
-        stream.set_write_timeout(Some(patience)).map_err(lost)?;
+        let lost = || format!("{LOST} {}", self.trouble());
+        let mut stream = UnixStream::connect(&self.socket).map_err(|_| lost())?;
+        stream
+            .set_read_timeout(Some(patience))
+            .map_err(|_| lost())?;
+        stream
+            .set_write_timeout(Some(patience))
+            .map_err(|_| lost())?;
         let mut head = format!(
             "{method} {path} HTTP/1.1\r\nContent-Length: {}\r\n",
             body.len()
@@ -463,16 +488,14 @@ impl Api {
         stream
             .take(64 << 20)
             .read_to_end(&mut answer)
-            .map_err(lost)?;
+            .map_err(|_| lost())?;
         let answer = String::from_utf8_lossy(&answer);
-        let (head, body) = answer
-            .split_once("\r\n\r\n")
-            .ok_or_else(|| format!("{LOST} {SWITCH_ON}"))?;
+        let (head, body) = answer.split_once("\r\n\r\n").ok_or_else(lost)?;
         let status = head
             .split_whitespace()
             .nth(1)
             .and_then(|s| s.parse().ok())
-            .ok_or_else(|| format!("{LOST} {SWITCH_ON}"))?;
+            .ok_or_else(lost)?;
         Ok((status, serde_json::from_str(body).unwrap_or_default()))
     }
 

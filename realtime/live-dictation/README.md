@@ -334,12 +334,14 @@ they name a local model, and the page says that recordings go to its address.
 stdin and stdout, so that Claude Code, Codex, T3 Code and other agents can turn audio files
 into text. It is a client of the running app over a private socket,
 `$XDG_RUNTIME_DIR/kwispr-live-mcp.sock`, which only this user can open: «MCP для нейронок»
-must be on. The URL switch and port do not matter to it. It needs no display, loads no model,
+must be on. When the app cannot be reached, the agent is told whether it is closed, running
+with that switch off, or silent. The URL switch and port do not matter to it. It needs no display, loads no model,
 logs nothing and never starts the app or touches the microphone.
 
 The MCP card has a tab for Claude Code, Codex and any other program. For the first two, if
 installed, «Подключить» and «Отключить» change them through their own command lines at user
 scope; an entry named `kwispr` that runs something else is replaced only after a confirmation.
+If it runs this program with wrong arguments, the page names them.
 Sessions already open need a restart. The states are asked for when the page opens.
 
 Each tab also shows what to paste, and a click on the block copies it: a terminal command,

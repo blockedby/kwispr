@@ -152,6 +152,7 @@ fn foreign_entry_is_replaced_only_on_request() {
         let before = fs::read(fake.entry(client)).unwrap();
         let other = Status::Other {
             command: Some("/old/kwispr-live".into()),
+            arguments: None,
         };
         assert_eq!(finder.status(client, program), Ok(other));
         assert_eq!(finder.connect(client, program, false), Err(Error::Foreign));
@@ -167,6 +168,30 @@ fn foreign_entry_is_replaced_only_on_request() {
         Err(Error::Foreign)
     );
     assert!(fake.entry(Client::ClaudeCode).exists());
+}
+
+#[test]
+fn wrong_arguments_of_our_program_are_told_and_replaced() {
+    let fake = Fake::new("arguments");
+    fake.working();
+    let finder = fake.finder();
+    let program = Path::new(PROGRAM);
+    for client in Client::ALL {
+        fake.put(client, PROGRAM, "User");
+        let text = fs::read_to_string(fake.entry(client)).unwrap();
+        let text = text
+            .replace("Args: mcp", "Args: mcp~")
+            .replace("\"mcp\"", "\"mcp~\"");
+        fs::write(fake.entry(client), text).unwrap();
+        let wrong = Status::Other {
+            command: Some(PROGRAM.into()),
+            arguments: Some("mcp~".into()),
+        };
+        assert_eq!(finder.status(client, program), Ok(wrong));
+        assert_eq!(finder.connect(client, program, false), Err(Error::Foreign));
+        assert_eq!(finder.connect(client, program, true), Ok(()));
+        assert_eq!(finder.status(client, program), Ok(Status::Connected));
+    }
 }
 
 #[test]
@@ -271,6 +296,7 @@ fn real_clients() {
         assert_eq!(finder.connect(client, other, true), Ok(()));
         let taken = Status::Other {
             command: Some("/bin/true".into()),
+            arguments: None,
         };
         assert_eq!(status(), Ok(taken));
         assert_eq!(finder.disconnect(client, program), Err(Error::Foreign));
