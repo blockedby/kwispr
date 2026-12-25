@@ -36,6 +36,67 @@ pub(super) struct Segment {
     pub selected: bool,
 }
 
+/// What a slider sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Slide {
+    /// How long recording goes on after the release, in milliseconds.
+    Tail,
+    /// How much quieter other sounds are while recording, in percent.
+    Quiet,
+}
+
+impl Slide {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Tail => "tail",
+            Self::Quiet => "quiet",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Tail => "Хвост записи",
+            Self::Quiet => "Приглушать звук",
+        }
+    }
+
+    fn step(self) -> u64 {
+        match self {
+            Self::Tail => 50,
+            Self::Quiet => 5,
+        }
+    }
+
+    fn max(self) -> u64 {
+        match self {
+            Self::Tail => 1000,
+            Self::Quiet => 100,
+        }
+    }
+
+    fn saved(self, config: &Config) -> u64 {
+        match self {
+            Self::Tail => config.stop_delay_ms,
+            Self::Quiet => config.quiet_percent.into(),
+        }
+    }
+
+    fn change(self, value: u64) -> Change {
+        match self {
+            Self::Tail => Change::StopDelay(value),
+            Self::Quiet => Change::Quiet(value as u32),
+        }
+    }
+
+    fn shown(self, value: u64) -> String {
+        match self {
+            Self::Tail => format!("{:.2} с", value as f32 / 1000.).replace('.', ","),
+            Self::Quiet if value == 0 => "Нет".into(),
+            Self::Quiet => format!("{value} %"),
+        }
+    }
+}
+
 pub(super) fn card(colors: Palette, title: &'static str) -> gpui::Div {
     div()
         .rounded(px(14.))
@@ -387,33 +448,44 @@ impl Settings {
         }
     }
 
-    fn slider_value(&self, x: Pixels) -> u64 {
-        let track = self.slider.get();
+    fn slider_value(&self, slide: Slide, x: Pixels) -> u64 {
+        let track = self.sliders[slide as usize].get();
         let share = f32::from(x - track.origin.x) / f32::from(track.size.width).max(1.);
-        let steps = (share.clamp(0., 1.) * (DELAY_MAX / DELAY_STEP) as f32).round();
-        steps as u64 * DELAY_STEP
+        let steps = (share.clamp(0., 1.) * (slide.max() / slide.step()) as f32).round();
+        steps as u64 * slide.step()
     }
 
     pub(super) fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.dragging.is_some() && event.pressed_button == Some(MouseButton::Left) {
-            self.dragging = Some(self.slider_value(event.position.x));
+        if let Some((slide, _)) = self.dragging
+            && event.pressed_button == Some(MouseButton::Left)
+        {
+            self.dragging = Some((slide, self.slider_value(slide, event.position.x)));
             cx.notify();
         }
     }
 
     /// The value is saved once, when the thumb is let go.
     pub(super) fn drop_slider(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(value) = self.dragging.take() {
-            self.send(Event::Change(Change::StopDelay(value)));
+        if let Some((slide, value)) = self.dragging.take() {
+            self.send(Event::Change(slide.change(value)));
             cx.notify();
         }
     }
 
-    fn tail_slider(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let saved = self.state.config.stop_delay_ms;
-        let value = self.dragging.unwrap_or(saved);
-        let share = (value as f32 / DELAY_MAX as f32).min(1.);
-        let bounds = self.slider.clone();
+    /// A row with the label, the track and the value.
+    pub(super) fn slider(
+        &mut self,
+        slide: Slide,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let saved = slide.saved(&self.state.config);
+        let value = (self.dragging)
+            .filter(|(dragged, _)| *dragged == slide)
+            .map_or(saved, |(_, value)| value);
+        let (step, max) = (slide.step(), slide.max());
+        let share = (value as f32 / max as f32).min(1.);
+        let bounds = self.sliders[slide as usize].clone();
         let painted = canvas(
             move |area, _, _| bounds.set(area),
             move |area, (), window, _| {
@@ -438,9 +510,9 @@ impl Settings {
             },
         )
         .size_full();
-        let handle = self.handle(&"tail".into(), cx);
+        let handle = self.handle(&slide.id().into(), cx);
         let track = div()
-            .id("tail")
+            .id(slide.id())
             .track_focus(&handle)
             .border(px(RING))
             .border_color(gpui::transparent_black())
@@ -452,24 +524,23 @@ impl Settings {
             .child(painted)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.dragging = Some(this.slider_value(event.position.x));
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.dragging = Some((slide, this.slider_value(slide, event.position.x)));
                     cx.notify();
                 }),
             )
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, _| {
                 let next = match event.keystroke.key.as_str() {
-                    "left" | "down" => saved.saturating_sub(DELAY_STEP).min(DELAY_MAX),
-                    "right" | "up" => (saved + DELAY_STEP).min(DELAY_MAX.max(saved)),
+                    "left" | "down" => saved.saturating_sub(step).min(max),
+                    "right" | "up" => (saved + step).min(max.max(saved)),
                     "home" => 0,
-                    "end" => DELAY_MAX,
+                    "end" => max,
                     _ => return,
                 };
-                this.send(Event::Change(Change::StopDelay(next)));
+                this.send(Event::Change(slide.change(next)));
             }));
-        let seconds = format!("{:.2} с", value as f32 / 1000.).replace('.', ",");
         row()
-            .child(div().whitespace_nowrap().child("Хвост записи"))
+            .child(div().whitespace_nowrap().child(slide.label()))
             .child(track.flex_1())
             .child(
                 div()
@@ -478,7 +549,7 @@ impl Settings {
                     .justify_end()
                     .whitespace_nowrap()
                     .text_color(colors.muted)
-                    .child(seconds),
+                    .child(slide.shown(value)),
             )
     }
 
@@ -655,7 +726,7 @@ impl Settings {
             .unwrap_or_default();
         let inner = width - CARD_PADDING * 2.;
         let list = self.dropdown(Menu::Paste, inner, choices, current, colors, cx);
-        let tail = self.tail_slider(colors, cx);
+        let tail = self.slider(Slide::Tail, colors, cx);
         card(colors, "ВСТАВКА")
             .child(row().child(div().flex_1().min_w_0().child(list)))
             .child(tail)

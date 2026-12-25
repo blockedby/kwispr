@@ -1,7 +1,10 @@
 //! The top of the window: the hotkey as a keycap that moves with the real one,
 //! the mode, and the overlay typing a sample that obeys the text settings.
 
-use super::{controls::Segment, *};
+use super::{
+    controls::{Segment, Slide},
+    *,
+};
 use crate::{
     overlay::{self, Levels},
     sample::{self, Word},
@@ -280,7 +283,12 @@ impl Settings {
             .child(pill)
     }
 
-    fn preview(&mut self, colors: Palette, window: &Window) -> gpui::Div {
+    fn preview(&mut self, colors: Palette, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        // On the line of the mode, with its words where those of the cards below begin.
+        let quiet = self
+            .slider(Slide::Quiet, colors, cx)
+            .h(px(BUTTON_HEIGHT))
+            .px(px(CARD_PADDING));
         let tried = self
             .tried_since
             .and(self.state.tried.as_ref())
@@ -417,6 +425,7 @@ impl Settings {
                     .text_color(colors.muted)
                     .child(caption),
             )
+            .child(quiet)
     }
 
     pub(super) fn stage(
@@ -429,7 +438,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let keys = self.keys(column, colors, cx);
-        let preview = self.preview(colors, window);
+        let preview = self.preview(colors, window, cx);
         div()
             .relative()
             .w(px(width))

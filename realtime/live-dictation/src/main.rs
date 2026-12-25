@@ -23,6 +23,7 @@ mod models;
 mod options;
 mod overlay;
 mod paste;
+mod quiet;
 mod recognizer;
 mod refine;
 mod remote;

@@ -401,6 +401,7 @@ to offer taking them over. The settings of the API are the `[remote]` table.
 | `mode` | `"hold"` | `"hold"`, or `"toggle"`: press to start, press again to stop. |
 | `audio_device` | `""` | PulseAudio source name (`pactl list short sources`); empty is the default. |
 | `stop_delay_ms` | `300` | Recording continues this long after release, so endings are not cut. |
+| `quiet_percent` | `0` | How much [quieter other sounds are](#behaviour-worth-knowing) while recording, 0..100; 0 leaves them alone. |
 | `max_seconds` | `300` | On reaching it the dictation is finished and pasted. |
 | `paste` | `"shift-insert"` | `"shift-insert"`, `"ctrl-v"`, `"ctrl-shift-v"` (terminals) or `"none"` (clipboard only). |
 | `fillers` | `true` | Remove filler words. |
@@ -428,6 +429,11 @@ to offer taking them over. The settings of the API are the `[remote]` table.
 
 - The microphone is open only while dictating. `parec` delivers its first audio about
   35-70 ms after the press, so it is not kept running.
+- «Приглушать звук» lowers the volume of the default output while the microphone is open, by the
+  chosen percent of what it is, and brings it back in a short ramp. It touches nothing when the
+  output is silent or muted. A volume changed during the dictation stays as the user set it. What
+  was lowered is noted in `~/.local/state/kwispr-live/quiet.json`, so a killed app puts it back at
+  its next start. Sounds sent to another output keep their volume.
 - A press while the previous dictation is still being finished is ignored (during the second
   pass it is not: see [above](#second-pass)).
 - A hold shorter than 0.3 s with no recognized words is dropped.
