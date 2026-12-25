@@ -77,10 +77,8 @@ const ROW: f32 = 40.;
 const QUIET_INSET: f32 = 12.;
 /// Between the title of a card and its first row.
 const TITLE_GAP: f32 = 6.;
-const DELAY_STEP: u64 = 50;
 /// The height of a button, a dropdown, a pill, a slider.
 const BUTTON_HEIGHT: f32 = 36.;
-const DELAY_MAX: u64 = 1000;
 /// Bars of the microphone check.
 const BARS: usize = 40;
 /// The stage stops this long after the window loses focus.
@@ -265,8 +263,9 @@ pub struct Settings {
     blurred: Option<Instant>,
     levels: VecDeque<f32>,
     tried_since: Option<Instant>,
-    slider: Rc<Cell<Bounds<Pixels>>>,
-    dragging: Option<u64>,
+    /// Where the track of each slider is, and the one being dragged with its value.
+    sliders: [Rc<Cell<Bounds<Pixels>>>; 2],
+    dragging: Option<(controls::Slide, u64)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -375,7 +374,7 @@ impl Settings {
             blurred: Some(Instant::now()),
             levels: std::iter::repeat_n(0., BARS).collect(),
             tried_since: None,
-            slider: Default::default(),
+            sliders: Default::default(),
             dragging: None,
             _subscriptions: subscriptions,
         }

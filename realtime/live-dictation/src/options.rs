@@ -14,6 +14,8 @@ pub enum Change {
     Device(String),
     Paste(PasteMethod),
     StopDelay(u64),
+    /// How much quieter other sounds are while recording, in percent.
+    Quiet(u32),
     Fillers(bool),
     Profanity(Profanity),
     EnglishTerms(bool),
@@ -47,6 +49,7 @@ impl Change {
             Self::Device(value) => config.audio_device = value,
             Self::Paste(value) => config.paste = value,
             Self::StopDelay(value) => config.stop_delay_ms = value,
+            Self::Quiet(value) => config.quiet_percent = value,
             Self::Fillers(value) => config.fillers = value,
             Self::Profanity(value) => config.profanity = value,
             Self::EnglishTerms(value) => config.english_terms = value,

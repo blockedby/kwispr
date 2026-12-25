@@ -33,6 +33,7 @@ use crate::{
     options::{Change, Options},
     overlay::{self, Status, View},
     paste::Paster,
+    quiet::Quiet,
     recognizer::{Output, Recognizer, Text, loader},
     refine::{self, Refiner},
     service::Service,
@@ -193,6 +194,7 @@ struct Dictation {
     tray: Option<ksni::blocking::Handle<tray::Tray>>,
     paster: mpsc::Sender<(u64, String, PasteMethod)>,
     capture: Option<(u64, Capture, Arc<AtomicBool>)>,
+    quiet: Quiet,
     text: Text,
     view: View,
     hotkey: mpsc::Sender<hotkey::Command>,
@@ -1115,6 +1117,7 @@ impl Dictation {
                 self.text = Text::default();
                 self.recognizer.start(id);
                 self.show(View::default(), cx);
+                self.quiet.lower(self.options.active.quiet_percent);
                 self.start_capture(id, cx);
                 let max = Duration::from_secs(self.options.active.max_seconds);
                 self.after(max, Event::Input(Input::MaxReached(id)), cx);
@@ -1218,6 +1221,7 @@ impl Dictation {
         if let Some((_, mut capture, _)) = self.capture.take() {
             capture.stop();
         }
+        self.quiet.raise();
     }
 
     fn check_silence(&mut self, id: u64, cx: &mut AsyncApp) {
@@ -1729,6 +1733,7 @@ pub fn run(
                 tray,
                 paster,
                 capture: None,
+                quiet: Quiet::new(),
                 text: Text::default(),
                 view: View::default(),
                 hotkey,
@@ -1803,6 +1808,7 @@ pub fn run(
                     dictation.event(event, cx);
                 }
                 dictation.stop_capture();
+                dictation.quiet.finish();
                 dictation.stop_meter();
                 hotkey::unregister();
                 drop(server);

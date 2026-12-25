@@ -63,6 +63,8 @@ pub struct Config {
     pub mode: Mode,
     pub stop_delay_ms: u64,
     pub max_seconds: u64,
+    /// Other sounds are this many percent quieter while recording; 0 leaves them alone.
+    pub quiet_percent: u32,
     pub paste: PasteMethod,
     pub fillers: bool,
     pub profanity: Profanity,
@@ -139,6 +141,7 @@ impl Default for Config {
             mode: Mode::Hold,
             stop_delay_ms: 300,
             max_seconds: 300,
+            quiet_percent: 0,
             paste: PasteMethod::ShiftInsert,
             fillers: true,
             profanity: Profanity::Off,
@@ -182,6 +185,9 @@ impl Config {
         }
         if config.stop_delay_ms > 5000 {
             return Err("stop_delay_ms must be at most 5000".into());
+        }
+        if config.quiet_percent > 100 {
+            return Err("quiet_percent must be at most 100".into());
         }
         if config.api_port == 0 {
             return Err("api_port must not be 0".into());
@@ -269,6 +275,11 @@ pub fn persist(path: &Path, old: &Config, new: &Config) -> Result<(), String> {
         "stop_delay_ms",
         old.stop_delay_ms != new.stop_delay_ms,
         value(new.stop_delay_ms as i64),
+    );
+    change(
+        "quiet_percent",
+        old.quiet_percent != new.quiet_percent,
+        value(i64::from(new.quiet_percent)),
     );
     change("fillers", old.fillers != new.fillers, value(new.fillers));
     change(
