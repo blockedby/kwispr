@@ -3,11 +3,14 @@
 
 use std::io::{self, Read, Write};
 
-use crate::{Event, SegmentId, Transcript, Word};
+use crate::{Event, SegmentId, Transcript, Turn, Word};
 
 pub const LOAD: u8 = b'L';
 /// The live GigaAM-v4 on CUDA; see [`LoadGigaam`].
 pub const LOAD_GIGAAM: u8 = b'G';
+/// A diarization model; the payload is a [`Load`]. `PUSH`, `FINISH` and `RESET` then go to
+/// it: a push is answered with nothing, the finish with [`encode_turns`].
+pub const LOAD_DIARIZER: u8 = b'D';
 pub const PUSH: u8 = b'P';
 pub const FINISH: u8 = b'F';
 pub const RESET: u8 = b'R';
@@ -168,6 +171,34 @@ pub fn decode_events(mut payload: &[u8]) -> Option<Vec<Event>> {
     Some(events)
 }
 
+pub fn encode_turns(turns: &[Turn]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(turns.len() * 20);
+    for t in turns {
+        out.extend(t.speaker.to_le_bytes());
+        out.extend(t.start_ms.to_le_bytes());
+        out.extend(t.end_ms.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_turns(payload: &[u8]) -> Option<Vec<Turn>> {
+    let (turns, rest) = payload.as_chunks::<20>();
+    let long = |b: &[u8]| Some(u64::from_le_bytes(b.try_into().ok()?));
+    if !rest.is_empty() {
+        return None;
+    }
+    turns
+        .iter()
+        .map(|t| {
+            Some(Turn {
+                speaker: u32::from_le_bytes(t[..4].try_into().ok()?),
+                start_ms: long(&t[4..12])?,
+                end_ms: long(&t[12..])?,
+            })
+        })
+        .collect()
+}
+
 /// Samples as little-endian `f32`.
 pub fn encode_samples(samples: &[f32]) -> Vec<u8> {
     samples.iter().flat_map(|s| s.to_le_bytes()).collect()
@@ -230,5 +261,22 @@ mod tests {
         };
         assert_eq!(LoadGigaam::decode(&gigaam.encode()), Some(gigaam));
         assert_eq!(decode_samples(&encode_samples(&[0.5, -1.])), [0.5, -1.]);
+
+        let turns = [
+            Turn {
+                speaker: 1,
+                start_ms: 0,
+                end_ms: 1_500,
+            },
+            Turn {
+                speaker: 8,
+                start_ms: 1_000,
+                end_ms: 14_400_000,
+            },
+        ];
+        let encoded = encode_turns(&turns);
+        assert_eq!(decode_turns(&encoded), Some(turns.to_vec()));
+        assert_eq!(decode_turns(&encoded[..encoded.len() - 1]), None);
+        assert_eq!(decode_turns(&[]), Some(Vec::new()));
     }
 }

@@ -40,7 +40,7 @@ fn speed_text(bytes: u64) -> String {
 }
 
 /// The line under a row's description: size and languages, or what is going on.
-fn meta(row: &Row) -> (String, bool) {
+pub(super) fn meta(row: &Row) -> (String, bool) {
     let of = |done: u64| format!("{} из {}", bytes_text(done), bytes_text(row.size));
     match &row.status {
         Status::Loading { done, total, speed } => {
@@ -72,7 +72,7 @@ fn meta(row: &Row) -> (String, bool) {
     }
 }
 
-fn share(row: &Row) -> Option<f32> {
+pub(super) fn share(row: &Row) -> Option<f32> {
     let done = match &row.status {
         Status::Loading { done, .. } | Status::Paused { done } => *done,
         Status::Failed { done, .. } if *done > 0 => *done,
@@ -467,7 +467,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         self.pressable("back", colors, cx, |this, window, cx| {
-            let to = (this.sub == Sub::Api).then_some(Sub::Models);
+            let to = this.sub.parent();
             this.show_page(to, window, cx)
         })
         .size(px(36.))

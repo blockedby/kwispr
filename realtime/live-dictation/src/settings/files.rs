@@ -2,16 +2,31 @@
 
 use std::{path::PathBuf, process::Command};
 
-use gpui::{ClipboardItem, ExternalPaths, PathPromptOptions, ScrollHandle};
+use std::ops::Range;
 
+use gpui::{
+    ClipboardItem, ExternalPaths, Focusable as _, KeyDownEvent, PathPromptOptions, Rgba,
+    ScrollHandle, rgb,
+};
+
+use super::controls::{card, line, pair, row};
 use super::*;
+use crate::app::ModelAction;
 use crate::{
     files::{
         Item, State as FileState,
         text::{self, Format, Paragraph},
     },
-    models::Status,
+    models::{
+        Status,
+        catalog::{DIARIZER, VOICES},
+    },
 };
+
+/// The widths of the two dropdowns of the card.
+const MODEL_WIDTH: f32 = 210.;
+const PEOPLE_WIDTH: f32 = 120.;
+const MENU_WIDTH: f32 = 180.;
 
 /// What the page keeps between frames.
 #[derive(Default)]
@@ -25,7 +40,16 @@ pub(super) struct FilesView {
     cache: Option<(Item, Rc<Vec<Paragraph>>)>,
     /// What the last button did, and whether it failed.
     said: Option<(String, bool)>,
-    model_open: bool,
+    /// The passage whose speaker is being changed.
+    edit: Option<Edit>,
+}
+
+struct Edit {
+    phrases: Range<usize>,
+    speaker: u32,
+    name: Entity<Field>,
+    /// «Узнавать в следующих файлах».
+    remember: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +59,26 @@ pub enum FileAction {
     Cancel(u64),
     Retry(u64),
     Remove(u64),
+    /// What a speaker is called, and whether to remember their voice.
+    Rename(u64, u32, String, bool),
+    /// Accepts or dismisses the name suggested by a voice.
+    Suggestion(u64, u32, bool),
+    /// Forgets one remembered voice, or all.
+    Forget(Option<String>),
+    /// Some phrases were said by another speaker.
+    Move(u64, Range<usize>, u32),
+}
+
+/// A quiet colour for each of the eight speakers, readable on either sheet.
+fn speaker_color(speaker: u32, dark: bool) -> Rgba {
+    const DARK: [u32; 8] = [
+        0x8ab4f8, 0x7fd1b9, 0xe3b877, 0xd7a1e0, 0x9fd27f, 0xf0a3a3, 0x7fd0e6, 0xbfb0f5,
+    ];
+    const LIGHT: [u32; 8] = [
+        0x1f5fbf, 0x0f7560, 0x8a5a00, 0x8c3a9c, 0x3f6f14, 0xa83c3c, 0x0b6a86, 0x5b46b0,
+    ];
+    let index = speaker.saturating_sub(1) as usize % 8;
+    rgb(if dark { DARK[index] } else { LIGHT[index] })
 }
 
 fn muted(colors: Palette, text: impl Into<SharedString>) -> gpui::Div {
@@ -100,6 +144,9 @@ fn status(item: &Item) -> (String, bool) {
             false,
         ),
         FileState::Waiting => ("В очереди".into(), false),
+        FileState::Running if item.splitting || item.unsplit.is_some() => {
+            ("Разделяю по говорящим…".into(), false)
+        }
         FileState::Running => {
             let mut line = format!("Расшифровываю · {}", read());
             if let Some(left) = item.remaining {
@@ -109,6 +156,7 @@ fn status(item: &Item) -> (String, bool) {
         }
         FileState::Done => match (&item.warning, &item.folder) {
             (Some(warning), _) => (warning.clone(), true),
+            (None, _) if item.unsplit.is_some() => (item.unsplit.clone().unwrap_or_default(), true),
             (None, Some(_)) => ("Готово, сохранено в Документы".into(), false),
             (None, None) => ("Готово, сохраняю…".into(), false),
         },
@@ -182,6 +230,7 @@ impl Settings {
             format,
             &item.name,
             &item.phrases,
+            &item.names,
             &self.vocabulary,
             self.files.stamps,
         );
@@ -215,6 +264,7 @@ impl Settings {
         let left = self.files.reading;
         self.files.reading = id;
         self.files.said = None;
+        self.files.edit = None;
         self.files.cache = None;
         self.files.text_scroll.set_offset(point(px(0.), px(0.)));
         let focus: SharedString = match (id, left) {
@@ -229,6 +279,10 @@ impl Settings {
 
     /// Escape on the text of a file goes back to the list.
     pub(super) fn stop_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.page && self.sub == Sub::Files && self.files.edit.take().is_some() {
+            cx.notify();
+            return true;
+        }
         let reading = self.page && self.sub == Sub::Files && self.files.reading.is_some();
         if reading {
             self.read_file(None, window, cx);
@@ -322,66 +376,239 @@ impl Settings {
         .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(faded(colors.coral, 0.12)))
     }
 
+    /// What to do with the next file, on the grid of the main view.
+    fn choices_card(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let on = self.state.config.file_speakers;
+        let switch = self.switch("file-speakers", on, colors, cx, |on| {
+            Event::Change(Change::FileSpeakers(on))
+        });
+        let model = div()
+            .w(px(MODEL_WIDTH))
+            .child(self.model_choice(colors, cx));
+        let mut card = card(colors, "КАК РАСШИФРОВАТЬ").child(pair(
+            line("Модель", model),
+            line("Разделять по говорящим", switch),
+        ));
+        if !on {
+            return card;
+        }
+        let diarizer = (self.state.diarizer.clone()).filter(|r| r.status != Status::Installed);
+        if let Some(missing) = diarizer {
+            let why = "Нужна маленькая модель. Без неё текст будет без говорящих.";
+            let offer = self.helper_download(DIARIZER, why, missing, colors, cx);
+            return card.child(row().h_auto().min_h(px(ROW)).child(offer));
+        }
+        let people = div()
+            .w(px(PEOPLE_WIDTH))
+            .child(self.people_choice(colors, cx));
+        let count = self.state.voices.len();
+        let voices = self
+            .pressable("voices-open", colors, cx, |this, window, cx| {
+                this.show_page(Some(Sub::Voices), window, cx)
+            })
+            .h(px(BUTTON_HEIGHT))
+            .px(px(12.))
+            .rounded(px(18.))
+            .bg(colors.raised)
+            .hover(move |style| style.text_color(colors.accent_text))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(if count == 0 {
+                "Пока нет".to_string()
+            } else {
+                count.to_string()
+            })
+            .child(div().text_color(colors.muted).child("›"));
+        card = card.child(pair(
+            line("Сколько человек", people),
+            line("Запомненные голоса", voices),
+        ));
+        let missing = self.state.voice_model.clone();
+        if let Some(missing) = missing.filter(|r| r.status != Status::Installed) {
+            let why = "Чтобы запоминать и узнавать голоса, нужна ещё одна модель.";
+            let offer = self.helper_download(VOICES, why, missing, colors, cx);
+            card = card.child(row().h_auto().min_h(px(ROW)).child(offer));
+        }
+        card
+    }
+
     fn model_choice(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let installed: Vec<(String, String)> = self
-            .state
-            .models
-            .iter()
-            .filter(|r| r.status == Status::Installed)
-            .map(|r| (r.id.clone(), r.name.clone()))
-            .collect();
         let chosen = self.state.config.file_model.clone();
-        let current = installed
-            .iter()
-            .find(|m| m.0 == chosen)
-            .map(|m| m.1.clone());
+        let installed = (self.state.models.iter()).filter(|r| r.status == Status::Installed);
         let default = match &self.state.files_default {
             Some(name) => format!("По умолчанию: {name}"),
             None => "По умолчанию".into(),
         };
-        let open = self.files.model_open;
-        let head = self.button(
-            "file-model".into(),
-            format!(
-                "{} {}",
-                current.clone().unwrap_or_else(|| default.clone()),
-                if open { "▲" } else { "▼" }
-            ),
-            Look::Plain,
+        let selected = installed.clone().find(|m| m.id == chosen);
+        let current = selected.map_or_else(|| "По умолчанию".into(), |m| m.name.clone());
+        let mut choices = vec![(
+            default,
+            selected.is_none(),
+            Change::FileModel(String::new()),
+        )];
+        choices.extend(installed.map(|m| {
+            (
+                m.name.clone(),
+                m.id == chosen,
+                Change::FileModel(m.id.clone()),
+            )
+        }));
+        self.dropdown(Menu::FileModel, 300., choices, current, colors, cx)
+    }
+
+    fn people_choice(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let chosen = self.state.config.file_people;
+        let name = |count: u32| match count {
+            0 => "Авто".to_owned(),
+            n => format!("Не больше {n}"),
+        };
+        let choices = [0, 2, 3, 4, 5, 6, 7, 8]
+            .map(|n| (name(n), n == chosen, Change::FilePeople(n)))
+            .to_vec();
+        self.dropdown(
+            Menu::FilePeople,
+            // The list is wider than its button, whose value is short.
+            MENU_WIDTH,
+            choices,
+            name(chosen),
             colors,
             cx,
-            |this, _, _| this.files.model_open = !this.files.model_open,
+        )
+    }
+
+    /// The remembered voices, each to be forgotten.
+    pub(super) fn voices_page(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let back = self.back_button(colors, cx);
+        let header = page_header(back, "Голоса");
+        let names = self.state.voices.clone();
+        let mut list = card(colors, "ЗАПОМНЕННЫЕ");
+        if names.is_empty() {
+            list = list.child(row().child(muted(
+                colors,
+                "Пока никого. Назовите говорящего в тексте и отметьте «Узнавать в следующих файлах».",
+            )));
+        }
+        for (index, name) in names.iter().enumerate() {
+            let forget = name.clone();
+            let button = self.button(
+                format!("voice-{index}"),
+                "Забыть",
+                Look::Quiet,
+                colors,
+                cx,
+                move |this, _, _| this.file(FileAction::Forget(Some(forget.clone()))),
+            );
+            list = list.child(
+                row()
+                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .child(button.mr(px(-QUIET_INSET))),
+            );
+        }
+        if names.len() > 1 {
+            let all = self.button(
+                "voices-forget".into(),
+                "Забыть все",
+                Look::Plain,
+                colors,
+                cx,
+                |this, _, _| this.file(FileAction::Forget(None)),
+            );
+            list = list.child(row().justify_end().child(all));
+        }
+        let note = muted(
+            colors,
+            "Хранятся только на этом компьютере: имя и числовой отпечаток голоса, без записи.",
         );
-        let mut column = div().flex().flex_col().items_start().gap(px(6.)).child(
+        let body = div()
+            .px(px(SIDE))
+            .flex()
+            .flex_col()
+            .gap(px(GAP))
+            .child(list)
+            .child(note.px(px(CARD_PADDING)));
+        let scroll = div()
+            .id("voices-list")
+            .size_full()
+            .overflow_y_scroll()
+            .child(body);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(faded_end(scroll, colors))
+    }
+
+    fn helper_download(
+        &mut self,
+        id: &'static str,
+        why: &str,
+        row: crate::models::Row,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (line, bad) = match row.status {
+            Status::Absent => (why.to_owned(), false),
+            _ => models::meta(&row),
+        };
+        let mut buttons = div().flex().flex_shrink_0().gap(px(4.));
+        let again = match row.status {
+            Status::Absent => Some(format!(
+                "Скачать {}",
+                crate::models::download::bytes_text(row.size)
+            )),
+            Status::Paused { .. } => Some("Продолжить".to_owned()),
+            Status::Failed { .. } => Some("Повторить".to_owned()),
+            _ => None,
+        };
+        if let Some(label) = again {
+            buttons = buttons.child(self.button(
+                format!("{id}-download"),
+                label,
+                Look::Primary,
+                colors,
+                cx,
+                move |this, _, _| this.send(Event::Model(ModelAction::Download(id.into()))),
+            ));
+        }
+        if row.status.busy() || matches!(row.status, Status::Paused { .. }) {
+            buttons = buttons.child(self.button(
+                format!("{id}-cancel"),
+                "Отменить",
+                Look::Quiet,
+                colors,
+                cx,
+                move |this, _, _| this.send(Event::Model(ModelAction::Cancel(id.into()))),
+            ));
+        }
+        let mut area = div().w_full().flex().flex_col().gap(px(6.)).child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(muted(colors, "Модель"))
-                .child(head),
+                .child(
+                    muted(colors, line)
+                        .flex_1()
+                        .min_w_0()
+                        .when(bad, |d| d.text_color(colors.accent_text)),
+                )
+                .child(buttons),
         );
-        if open {
-            let mut choices = vec![(String::new(), default)];
-            choices.extend(installed);
-            let mut list = div().flex().flex_wrap().gap(px(6.));
-            for (index, (id, name)) in choices.into_iter().enumerate() {
-                let selected = current.is_none() && id.is_empty() || id == chosen;
-                let look = if selected { Look::Primary } else { Look::Plain };
-                list = list.child(self.button(
-                    format!("file-model-{index}"),
-                    name,
-                    look,
-                    colors,
-                    cx,
-                    move |this, _, _| {
-                        this.files.model_open = false;
-                        this.send(Event::Change(Change::FileModel(id.clone())));
-                    },
-                ));
-            }
-            column = column.child(list);
+        if let Some(share) = models::share(&row) {
+            area = area.child(
+                div().h(px(4.)).rounded(px(2.)).bg(colors.raised).child(
+                    div()
+                        .h_full()
+                        .rounded(px(2.))
+                        .bg(colors.coral)
+                        .w(gpui::relative(share)),
+                ),
+            );
         }
-        column
+        area
     }
 
     fn queue_page(&mut self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -396,18 +623,18 @@ impl Settings {
             |this, _, cx| this.pick_files(cx),
         );
         let empty = self.state.files.is_empty();
-        let model = self.model_choice(colors, cx);
+        let card = self.choices_card(colors, cx);
         let title = div()
             .text_size(px(15.))
             .font_weight(FontWeight::SEMIBOLD)
             .child("Перетащите сюда аудио или видео");
         let hint = muted(
             colors,
-            "Голосовые сообщения, записи звонков, ролики. Из видео берётся только звук.",
+            "Голосовые сообщения, записи звонков, ролики. Готовый текст открывается из transcript.json.",
         );
         let drop = div()
             .mx(px(SIDE))
-            .mb(px(8.))
+            .mb(px(GAP))
             // Its border takes one pixel of the padding.
             .px(px(CARD_PADDING - 1.))
             .rounded(px(14.))
@@ -446,11 +673,7 @@ impl Settings {
         });
         let mut list: Vec<AnyElement> = vec![
             drop.into_any_element(),
-            div()
-                .mx(px(SIDE + CARD_PADDING))
-                .mb(px(12.))
-                .child(model)
-                .into_any_element(),
+            card.mx(px(SIDE)).mb(px(GAP)).into_any_element(),
         ];
         list.extend(said.map(IntoElement::into_any_element));
         // The newest first: that is the one just added.
@@ -539,9 +762,15 @@ impl Settings {
             && item.folder.is_none()
             && item.warning.is_some()
             && !item.phrases.is_empty();
-        if unsaved || matches!(item.state, FileState::Failed(_) | FileState::Cancelled) {
+        let resplit = item.state == FileState::Done
+            && item.unsplit.is_some()
+            && self.state.config.file_speakers
+            && (self.state.diarizer.as_ref()).is_some_and(|r| r.status == Status::Installed);
+        if unsaved || resplit || matches!(item.state, FileState::Failed(_) | FileState::Cancelled) {
             let label = if unsaved {
                 "Сохранить ещё раз"
+            } else if resplit {
+                "Разделить по говорящим"
             } else {
                 "Повторить"
             };
@@ -596,6 +825,171 @@ impl Settings {
                 .child(div().flex_1().min_w_0().child(status))
                 .child(buttons),
         )
+    }
+
+    fn edit_speaker(
+        &mut self,
+        id: u64,
+        phrases: Range<usize>,
+        speaker: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A second click on the same name closes it.
+        let open = self.files.edit.take();
+        if open.is_some_and(|e| e.phrases == phrases) {
+            return;
+        }
+        let typed = (self.state.files.iter())
+            .find(|i| i.id == id)
+            .and_then(|i| i.names.get(speaker.saturating_sub(1) as usize).cloned())
+            .unwrap_or_default();
+        let name = cx.new(|cx| Field::new("Имя", cx).long(40));
+        name.update(cx, |field, cx| field.set_text(&typed, cx));
+        cx.observe(&name, |_, _, cx| cx.notify()).detach();
+        window.focus(&name.focus_handle(cx), cx);
+        self.files.edit = Some(Edit {
+            phrases,
+            speaker,
+            name,
+            remember: false,
+        });
+    }
+
+    fn save_name(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(edit) = self.files.edit.take() {
+            let name = edit.name.read(cx).text().to_owned();
+            self.file(FileAction::Rename(id, edit.speaker, name, edit.remember));
+        }
+    }
+
+    /// Under a clicked name: what the speaker is called, and who else may have said this.
+    fn speaker_editor(
+        &mut self,
+        item: &Item,
+        colors: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let id = item.id;
+        let Some((field, speaker, phrases)) =
+            (self.files.edit.as_ref()).map(|e| (e.name.clone(), e.speaker, e.phrases.clone()))
+        else {
+            return div();
+        };
+        let done = self.button(
+            "speaker-done".into(),
+            "Готово",
+            Look::Primary,
+            colors,
+            cx,
+            move |this, _, cx| this.save_name(id, cx),
+        );
+        let asked = self.files.edit.as_ref().is_some_and(|e| e.remember);
+        let remember = item.can_remember(speaker).then(|| {
+            let mark = div()
+                .size(px(16.))
+                .flex_shrink_0()
+                .rounded(px(5.))
+                .border_1()
+                .border_color(if asked { colors.coral } else { colors.muted })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(asked, |d| {
+                    d.bg(colors.coral).child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(colors.on_coral)
+                            .child("✓"),
+                    )
+                });
+            self.pressable("speaker-remember", colors, cx, |this, _, _| {
+                if let Some(edit) = &mut this.files.edit {
+                    edit.remember = !edit.remember;
+                }
+            })
+            .self_start()
+            .h(px(BUTTON_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(13.))
+            .child(mark)
+            .child("Узнавать в следующих файлах")
+        });
+        // The next free number: somebody the engine did not tell apart.
+        let new = (item.phrases.iter())
+            .filter_map(|p| p.speaker)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let mut others: Vec<u32> = (item.phrases.iter())
+            .filter_map(|p| p.speaker)
+            .filter(|&s| s != speaker)
+            .collect();
+        others.sort_unstable();
+        others.dedup();
+        let mut moves = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(muted(colors, "Это сказал другой:"));
+        for other in others {
+            let phrases = phrases.clone();
+            moves = moves.child(
+                self.button(
+                    format!("speaker-move-{other}"),
+                    text::label(&item.names, other),
+                    Look::Plain,
+                    colors,
+                    cx,
+                    move |this, _, _| {
+                        this.files.edit = None;
+                        this.file(FileAction::Move(id, phrases.clone(), other));
+                    },
+                )
+                .text_color(speaker_color(other, colors.dark)),
+            );
+        }
+        let again = phrases.clone();
+        moves = moves.child(self.button(
+            "speaker-move-new".into(),
+            "Новый человек",
+            Look::Plain,
+            colors,
+            cx,
+            move |this, _, _| {
+                this.files.edit = None;
+                this.file(FileAction::Move(id, again.clone(), new));
+            },
+        ));
+        div()
+            .my(px(4.))
+            .p(px(10.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(faded(colors.muted, 0.3))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "enter" && !event.is_held {
+                    this.save_name(id, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(field))
+                    .child(done),
+            )
+            .children(remember)
+            .child(moves)
     }
 
     fn text_page(&mut self, item: Item, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -665,7 +1059,12 @@ impl Settings {
             cx,
             move |this, _, cx| {
                 if let Some(item) = this.state.files.iter().find(|i| i.id == id) {
-                    let text = text::plain(&item.phrases, &this.vocabulary, this.files.stamps);
+                    let text = text::plain(
+                        &item.phrases,
+                        &item.names,
+                        &this.vocabulary,
+                        this.files.stamps,
+                    );
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                     this.files.said = Some(("Скопировано".into(), false));
                 }
@@ -717,11 +1116,9 @@ impl Settings {
                 },
             ));
         }
-        let note = self
-            .files
-            .said
-            .clone()
-            .or_else(|| (item.state != FileState::Done).then(|| status(&item)));
+        let note = self.files.said.clone().or_else(|| {
+            (item.state != FileState::Done || item.unsplit.is_some()).then(|| status(&item))
+        });
         let note = note.map(|(text, bad)| {
             muted(colors, text)
                 .flex_shrink_0()
@@ -729,29 +1126,100 @@ impl Settings {
                 .mb(px(8.))
                 .when(bad, |d| d.text_color(colors.accent_text))
         });
-        let rows = paragraphs.iter().map(|p| {
-            div()
-                .flex_shrink_0()
-                .flex()
-                .gap(px(12.))
-                .when(stamps, |row| {
-                    row.child(
-                        muted(colors, text::clock(p.start_ms))
-                            .w(px(52.))
-                            .flex_shrink_0()
-                            .pt(px(3.)),
-                    )
-                })
-                // A speaker's name will stand above the text.
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(15.))
-                        .line_height(px(24.))
-                        .child(p.text.clone()),
+        let mut rows: Vec<gpui::Div> = Vec::with_capacity(paragraphs.len());
+        let mut marked = Vec::new();
+        for p in paragraphs.iter() {
+            let mark = p
+                .speaker
+                .filter(|s| !marked.contains(s))
+                .and_then(|speaker| {
+                    marked.push(speaker);
+                    let suggested = item.suggested.iter().find(|(s, _)| *s == speaker);
+                    if let Some((_, name)) = suggested {
+                        let mut answers = div().flex().gap(px(2.));
+                        for (id_part, label, accept) in [("yes", "Да", true), ("no", "Нет", false)]
+                        {
+                            let answer = self.button(
+                                format!("speaker-{id_part}-{speaker}"),
+                                label,
+                                Look::Quiet,
+                                colors,
+                                cx,
+                                move |this, _, _| {
+                                    this.file(FileAction::Suggestion(id, speaker, accept))
+                                },
+                            );
+                            // As high as the name, so that the paragraphs keep their distance.
+                            answers = answers.child(answer.h(px(22.)));
+                        }
+                        Some((muted(colors, format!("Похоже, это {name}")), Some(answers)))
+                    } else {
+                        (item.remembered.contains(&speaker))
+                            .then(|| (muted(colors, "голос запомнен"), None))
+                    }
+                });
+            let said = p.speaker.map(|speaker| {
+                let phrases = p.phrases.clone();
+                let color = speaker_color(speaker, colors.dark);
+                self.pressable(
+                    format!("speaker-{}", p.phrases.start),
+                    colors,
+                    cx,
+                    move |this, window, cx| {
+                        this.edit_speaker(id, phrases.clone(), speaker, window, cx)
+                    },
                 )
-        });
+                .rounded(px(6.))
+                .px(px(4.))
+                .ml(px(-6.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+                .hover(move |style| style.bg(colors.raised))
+                .child(text::label(&item.names, speaker))
+            });
+            let editing = (self.files.edit.as_ref()).is_some_and(|e| {
+                e.phrases.start == p.phrases.start && Some(e.speaker) == p.speaker
+            });
+            let editor = editing.then(|| self.speaker_editor(&item, colors, cx));
+            rows.push(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .gap(px(12.))
+                    .when(stamps, |row| {
+                        row.child(
+                            muted(colors, text::clock(p.start_ms))
+                                .w(px(52.))
+                                .flex_shrink_0()
+                                .pt(px(3.)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(said.map(|said| {
+                                let row = div().flex().items_center().gap(px(8.)).child(said);
+                                match mark {
+                                    Some((note, answers)) => row.child(note).children(answers),
+                                    None => row,
+                                }
+                            }))
+                            .children(editor)
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .line_height(px(24.))
+                                    .child(p.text.clone()),
+                            ),
+                    ),
+            );
+        }
         let scroll = div()
             .id("file-text")
             .size_full()

@@ -4,7 +4,8 @@
 use std::path::Path;
 
 use transcribe_cpp::{
-    Backend, Device, DeviceType, Model, ModelOptions, RunOptions, Session, SessionOptions, Stream,
+    Backend, Device, DeviceType, DiarizeOptions, DiarizeSession, DiarizeSessionOptions,
+    DiarizeStream, DiarizeUpdate, Model, ModelOptions, RunOptions, Session, SessionOptions, Stream,
     StreamOptions,
 };
 
@@ -12,7 +13,7 @@ use crate::{
     device::{self, Choice, Class},
     pieces,
     remote::LoadError,
-    wire, Error, Event, Result, SegmentId, StreamingSession, Transcript, Word, SAMPLE_RATE,
+    wire, Error, Event, Result, SegmentId, StreamingSession, Transcript, Turn, Word, SAMPLE_RATE,
 };
 
 /// Mean square of 100 ms, about -72 dBFS, below which there is nothing to recognize. Quiet
@@ -99,6 +100,51 @@ fn candidates(choice: &Choice) -> Vec<Device> {
     }
 }
 
+/// Loads with `load` on the asked device, or on the best one that takes the model.
+fn on_best_device<T>(
+    request: &wire::Load,
+    load: impl Fn(Device) -> std::result::Result<T, LoadError>,
+) -> std::result::Result<T, LoadError> {
+    transcribe_cpp::init_backends_default().map_err(model_error)?;
+    let mut failure = LoadError::Failed("no compute device".into());
+    for device in candidates(&Choice::parse(&request.device)) {
+        let need = u64::from(request.memory_mib) << 20;
+        let discrete = device.device_type == DeviceType::Gpu;
+        // Vulkan spills over into host memory instead of failing, which is far too slow.
+        if discrete && need > 0 && device.memory_free < need {
+            return Err(LoadError::NoMemory(format!(
+                "{} MiB free on {}, about {} needed",
+                device.memory_free >> 20,
+                device.description,
+                request.memory_mib
+            )));
+        }
+        match load(device.clone()) {
+            Ok(loaded) => return Ok(loaded),
+            Err(error) => {
+                eprintln!("cannot load on {}: {error}", device.description);
+                if discrete && format!("{error}").to_lowercase().contains("memory") {
+                    return Err(LoadError::NoMemory(error.to_string()));
+                }
+                failure = error;
+            }
+        }
+    }
+    Err(failure)
+}
+
+fn model_options(device: &Device) -> ModelOptions {
+    ModelOptions {
+        backend: if device.device_type == DeviceType::Cpu {
+            Backend::Cpu
+        } else {
+            Backend::Auto
+        },
+        device: Some(device.clone()),
+        ..Default::default()
+    }
+}
+
 /// Words from the tokens of a model that times only those, such as GigaAM. A token that
 /// begins with a space or `▁` begins a word. Nothing if the tokens do not spell the text.
 fn from_tokens<'a>(
@@ -154,45 +200,12 @@ impl CppSession {
     /// Loads on the asked device, or on the best one there is, and recognizes a moment of
     /// silence, so that the first dictation does not pay for it.
     pub fn load(request: &wire::Load) -> std::result::Result<Self, LoadError> {
-        transcribe_cpp::init_backends_default().map_err(model_error)?;
-        let mut failure = LoadError::Failed("no compute device".into());
-        for device in candidates(&Choice::parse(&request.device)) {
-            let need = u64::from(request.memory_mib) << 20;
-            let discrete = device.device_type == DeviceType::Gpu;
-            // Vulkan spills over into host memory instead of failing, which is far too slow.
-            if discrete && need > 0 && device.memory_free < need {
-                return Err(LoadError::NoMemory(format!(
-                    "{} MiB free on {}, about {} needed",
-                    device.memory_free >> 20,
-                    device.description,
-                    request.memory_mib
-                )));
-            }
-            match Self::load_on(request, device.clone()) {
-                Ok(session) => return Ok(session),
-                Err(error) => {
-                    eprintln!("cannot load on {}: {error}", device.description);
-                    if discrete && format!("{error}").to_lowercase().contains("memory") {
-                        return Err(LoadError::NoMemory(error.to_string()));
-                    }
-                    failure = error;
-                }
-            }
-        }
-        Err(failure)
+        on_best_device(request, |device| Self::load_on(request, device))
     }
 
     fn load_on(request: &wire::Load, device: Device) -> std::result::Result<Self, LoadError> {
-        let options = ModelOptions {
-            backend: if device.device_type == DeviceType::Cpu {
-                Backend::Cpu
-            } else {
-                Backend::Auto
-            },
-            device: Some(device.clone()),
-            ..Default::default()
-        };
-        let model = Model::load_with(Path::new(&request.model), &options).map_err(model_error)?;
+        let model = Model::load_with(Path::new(&request.model), &model_options(&device))
+            .map_err(model_error)?;
         let capabilities = model.capabilities().map_err(model_error)?;
         if request.live && !capabilities.supports_streaming {
             return Err(LoadError::Failed("the model cannot stream".into()));
@@ -400,6 +413,103 @@ impl StreamingSession for CppSession {
 
     fn live(&self) -> bool {
         self.live
+    }
+}
+
+/// Who speaks when, over a recording of any length: audio is pushed piece by piece and only
+/// the model's bounded speaker cache and the turns found so far are kept, so a speaker is the
+/// same from the first piece to the last. The model has no setting for how many there are.
+pub struct CppDiarizer {
+    // Declared before the session it borrows, so that it is dropped first.
+    stream: Option<DiarizeStream<'static>>,
+    session: Box<DiarizeSession>,
+    finished: bool,
+    device: device::Info,
+}
+
+fn turns(update: DiarizeUpdate) -> Vec<Turn> {
+    let mut turns: Vec<Turn> = (update.segments.iter())
+        .map(|s| Turn {
+            speaker: s.speaker_id.max(0) as u32,
+            start_ms: s.t0_ms.max(0) as u64,
+            end_ms: s.t1_ms.max(s.t0_ms).max(0) as u64,
+        })
+        .collect();
+    turns.sort_by_key(|t| (t.start_ms, t.speaker));
+    turns
+}
+
+impl CppDiarizer {
+    /// Loads on the same choice of device as recognition; only `model`, `memory_mib` and
+    /// `device` of the request are used.
+    pub fn load(request: &wire::Load) -> std::result::Result<Self, LoadError> {
+        on_best_device(request, |device| {
+            let model = Model::load_with(Path::new(&request.model), &model_options(&device))
+                .map_err(model_error)?;
+            let options = DiarizeSessionOptions {
+                n_threads: threads(&device),
+            };
+            // A model of another kind is refused here.
+            let session = model.diarize_session_with(&options).map_err(model_error)?;
+            let mut loaded = Self {
+                stream: None,
+                session: Box::new(session),
+                finished: false,
+                device: info(&device),
+            };
+            loaded
+                .push(&[0.0; SAMPLE_RATE as usize])
+                .map_err(model_error)?;
+            loaded.reset();
+            Ok(loaded)
+        })
+    }
+
+    pub fn info(&self) -> &device::Info {
+        &self.device
+    }
+
+    fn stream(&mut self) -> Result<&mut DiarizeStream<'static>> {
+        if self.stream.is_none() {
+            // The default preset is the offline one, the most accurate.
+            let stream = self
+                .session
+                .stream(&DiarizeOptions::default())
+                .map_err(|e| Error::Runtime(e.to_string()))?;
+            // SAFETY: as for `CppSession`: the session is boxed, outlives the stream and is
+            // not touched while it exists.
+            let stream =
+                unsafe { std::mem::transmute::<DiarizeStream<'_>, DiarizeStream<'static>>(stream) };
+            self.stream = Some(stream);
+        }
+        Ok(self.stream.as_mut().expect("set above"))
+    }
+
+    pub fn push(&mut self, samples: &[f32]) -> Result<()> {
+        if self.finished {
+            return Err(Error::Finished);
+        }
+        self.stream()?
+            .feed(samples)
+            .map_err(|e| Error::Runtime(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Every turn of the recording, by start time.
+    pub fn finish(&mut self) -> Result<Vec<Turn>> {
+        if std::mem::replace(&mut self.finished, true) {
+            return Err(Error::Finished);
+        }
+        let Some(mut stream) = self.stream.take() else {
+            return Ok(Vec::new());
+        };
+        let update = stream.flush().map_err(|e| Error::Runtime(e.to_string()))?;
+        Ok(turns(update))
+    }
+
+    pub fn reset(&mut self) {
+        self.stream = None;
+        self.finished = false;
     }
 }
 

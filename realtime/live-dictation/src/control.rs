@@ -27,6 +27,11 @@ fn socket() -> Result<PathBuf, String> {
     runtime_path(&format!("{}.sock", instance::name()))
 }
 
+/// Where a running copy listens, whatever its switches say.
+pub fn socket_path() -> Option<PathBuf> {
+    socket().ok()
+}
+
 fn event(command: &str) -> Option<Event> {
     Some(match command {
         "start" => Event::Input(Input::Start),

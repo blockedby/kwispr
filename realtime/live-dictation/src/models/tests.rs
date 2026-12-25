@@ -500,6 +500,7 @@ fn the_library_follows_disk_and_downloads() {
             &server.url,
             vec![part("m.gguf", &content)],
         )],
+        helpers: Vec::new(),
     };
     let (sender, reports) = mpsc::channel();
     let mut library = Library::new(catalog, store.clone(), settings(), move |r| {

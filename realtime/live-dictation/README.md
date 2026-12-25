@@ -75,6 +75,18 @@ Times are the model's own: words for GigaAM-v4 (both variants), tokens or words 
 segments for Whisper. Qwen3-ASR, Voxtral and Canary give none, so their times are those of the
 pieces of at most 20 s a recording is cut into.
 
+«Разделять по говорящим» tells up to eight speakers apart, with a helper model of 109 MB that
+the page offers to download. A click on a name renames the speaker or gives the passage to
+another one; two speakers of one name become one. TXT, Markdown, SRT and copying carry the
+names. The saved files are rewritten with them, except one edited since, which keeps your text
+while the new one goes beside it. A number of people can only merge speakers, never add one.
+
+«Узнавать в следующих файлах», ticked for a named speaker, keeps the name and a numeric print of
+the voice, never audio, in `voices.json` in the app's data directory (mode 0600). It needs a second
+helper model of 18 MB. A match in a later file is only a suggestion, «Похоже, это …», which
+reaches the saved files once accepted. «Запомненные голоса» forgets one or all of them. A saved
+`transcript.json` can be opened again on the files page.
+
 ## Models
 
 The catalogue is `catalog.json`: the live GigaAM-v4, the full GigaAM-v4 and every model of
@@ -328,12 +340,14 @@ they name a local model, and the page says that recordings go to its address.
 stdin and stdout, so that Claude Code, Codex, T3 Code and other agents can turn audio files
 into text. It is a client of the running app over a private socket,
 `$XDG_RUNTIME_DIR/kwispr-live-mcp.sock`, which only this user can open: «MCP для нейронок»
-must be on. The URL switch and port do not matter to it. It needs no display, loads no model,
+must be on. When the app cannot be reached, the agent is told whether it is closed, running
+with that switch off, or silent. The URL switch and port do not matter to it. It needs no display, loads no model,
 logs nothing and never starts the app or touches the microphone.
 
 The MCP card has a tab for Claude Code, Codex and any other program. For the first two, if
 installed, «Подключить» and «Отключить» change them through their own command lines at user
 scope; an entry named `kwispr` that runs something else is replaced only after a confirmation.
+If it runs this program with wrong arguments, the page names them.
 Sessions already open need a restart. The states are asked for when the page opens.
 
 Each tab also shows what to paste, and a click on the block copies it: a terminal command,

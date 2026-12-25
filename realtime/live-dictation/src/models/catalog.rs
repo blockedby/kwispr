@@ -11,6 +11,10 @@ use serde::Deserialize;
 /// The model of the second pass: GigaAM-v4 without streaming.
 pub const REFINER: &str = "gigaam-v4-e2e-rnnt";
 pub const DEFAULT: &str = "gigaam-v4";
+/// Tells who speaks in a file; a helper, not a model to dictate with.
+pub const DIARIZER: &str = "nemotron-3-diarization";
+/// The voice prints by which known people are told; an ONNX file, loaded by the app itself.
+pub const VOICES: &str = "redimnet2-b3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -87,12 +91,15 @@ impl Model {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Catalog {
     pub models: Vec<Model>,
+    /// Downloaded like models and never offered for dictation: they recognize no text.
+    #[serde(default)]
+    pub helpers: Vec<Model>,
 }
 
 impl Catalog {
     pub fn parse(text: &str) -> Result<Self, String> {
         let catalog: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        for model in &catalog.models {
+        for model in catalog.models.iter().chain(&catalog.helpers) {
             if model.urls.is_empty() || model.parts.is_empty() {
                 return Err(format!("{}: nothing to download", model.id));
             }
@@ -128,6 +135,10 @@ impl Catalog {
 
     pub fn get(&self, id: &str) -> Option<&Model> {
         self.models.iter().find(|m| m.id == id)
+    }
+
+    pub fn helper(&self, id: &str) -> Option<&Model> {
+        self.helpers.iter().find(|m| m.id == id)
     }
 }
 
@@ -171,6 +182,20 @@ mod tests {
             assert_eq!(file["size_bytes"], part.size);
         }
         assert_eq!(ours.models[0].id, DEFAULT);
+    }
+
+    #[test]
+    fn the_diarizer_is_a_pinned_helper_and_not_a_model() {
+        let ours = Catalog::bundled();
+        assert!(ours.get(DIARIZER).is_none());
+        let diarizer = ours.helper(DIARIZER).unwrap();
+        assert!(!diarizer.live && diarizer.kind == Kind::Gguf);
+        assert!(diarizer.urls.iter().all(|u| u.contains(&diarizer.revision)));
+        let [part] = diarizer.parts.as_slice() else {
+            panic!("one file")
+        };
+        assert_eq!(part.size, 108_664_384);
+        assert_eq!(part.sha256.len(), 64);
     }
 
     #[test]

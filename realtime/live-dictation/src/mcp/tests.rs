@@ -4,7 +4,10 @@ use std::{
 };
 
 use super::*;
-use std::{os::unix::net::UnixListener, path::PathBuf};
+use std::{
+    os::unix::net::UnixListener,
+    path::{Path, PathBuf},
+};
 
 use crate::{http::Private, service::tests::rig};
 
@@ -24,7 +27,7 @@ impl Drop for Client {
 fn client(name: &str) -> Client {
     let directory = std::env::temp_dir().join(format!("kwispr-mcp-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
-    let setup = Setup::without_ffmpeg(directory.join("app.sock"));
+    let setup = Setup::without_ffmpeg(directory.join("app.sock"), directory.join("control.sock"));
     let (requests, input) = pipe().unwrap();
     let (output, answers) = pipe().unwrap();
     std::thread::spawn(move || serve(BufReader::new(requests), Box::new(answers), setup));
@@ -129,7 +132,7 @@ fn the_tools_are_listed_and_nothing_else_is_known() {
 }
 
 #[test]
-fn bad_arguments_a_missing_file_and_a_closed_app_are_tool_errors() {
+fn bad_arguments_and_a_missing_file_are_tool_errors() {
     let mut client = client("errors");
     for (arguments, why) in [
         (json!({}), "required"),
@@ -143,9 +146,31 @@ fn bad_arguments_a_missing_file_and_a_closed_app_are_tool_errors() {
         let (text, failed) = client.call("transcribe_audio", arguments);
         assert!(failed && text.contains(why), "{text}");
     }
+}
+
+#[test]
+fn a_closed_app_a_switch_that_is_off_and_silence_are_told_apart() {
+    let mut client = client("trouble");
     let path = recording(&client, 100);
-    let (text, failed) = client.call("transcribe_audio", json!({"path": path}));
-    assert!(failed && text.contains("«MCP для нейронок»"), "{text}");
+    let mut expect = |why: &str, others: [&str; 2]| {
+        for (tool, arguments) in [
+            ("list_models", json!({})),
+            ("transcribe_audio", json!({"path": path})),
+        ] {
+            let (text, failed) = client.call(tool, arguments);
+            assert!(failed && text.contains(why), "{text}");
+            assert!(!others.iter().any(|other| text.contains(other)), "{text}");
+        }
+    };
+    let directory = Path::new(&path).parent().unwrap();
+    let (closed, off, silent) = ("not running", "«MCP для нейронок»", "did not answer");
+    expect(closed, [off, silent]);
+    let _control = UnixListener::bind(directory.join("control.sock")).unwrap();
+    expect(off, [closed, silent]);
+    // It takes connections and hangs up.
+    let listener = UnixListener::bind(directory.join("app.sock")).unwrap();
+    std::thread::spawn(move || listener.incoming().for_each(drop));
+    expect(silent, [closed, off]);
 }
 
 #[test]

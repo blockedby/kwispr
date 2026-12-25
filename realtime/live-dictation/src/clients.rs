@@ -53,9 +53,11 @@ pub enum Status {
     /// `NAME` runs the given program with `mcp`.
     Connected,
     /// `NAME` is taken by another path or a server the user added: ask before replacing.
-    /// `command` is what it runs, unless it is not a local program.
+    /// `command` is what it runs, unless it is not a local program. `arguments` are given
+    /// only for our own program, started wrongly: those of another may hold its secrets.
     Other {
         command: Option<String>,
+        arguments: Option<String>,
     },
 }
 
@@ -170,6 +172,7 @@ enum Found {
     /// `replaceable` is false for an entry outside the user's own settings.
     Other {
         command: Option<String>,
+        arguments: Option<String>,
         replaceable: bool,
     },
 }
@@ -221,7 +224,9 @@ impl Finder {
         Ok(match self.query(client, &tool, program)? {
             Found::Nothing | Found::Off => Status::Disconnected,
             Found::Ours => Status::Connected,
-            Found::Other { command, .. } => Status::Other { command },
+            Found::Other {
+                command, arguments, ..
+            } => Status::Other { command, arguments },
         })
     }
 
@@ -380,11 +385,14 @@ fn read(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
 }
 
 fn entry(command: Option<&str>, arguments: &[&str], program: &Path, replaceable: bool) -> Found {
-    if replaceable && command.is_some_and(|c| Path::new(c) == program) && arguments == ["mcp"] {
+    let ours = command.is_some_and(|c| Path::new(c) == program);
+    let right = arguments == ["mcp"];
+    if replaceable && ours && right {
         Found::Ours
     } else {
         Found::Other {
             command: command.map(str::to_owned),
+            arguments: (ours && !right).then(|| arguments.join(" ")),
             replaceable,
         }
     }

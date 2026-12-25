@@ -119,6 +119,11 @@ pub struct State {
     pub tried: Option<(u64, String)>,
     /// The catalogue with what is on disk.
     pub models: Vec<Row>,
+    /// The model that tells speakers apart.
+    pub diarizer: Option<Row>,
+    pub voice_model: Option<Row>,
+    /// Whose voices are remembered.
+    pub voices: Vec<String>,
     /// The model that recognizes now.
     pub model: Option<String>,
     /// A model being loaded into memory.
@@ -169,6 +174,8 @@ enum Menu {
     Device,
     Paste,
     Compute,
+    FileModel,
+    FilePeople,
 }
 
 /// The page that slides over the main view.
@@ -180,6 +187,19 @@ enum Sub {
     Update,
     Api,
     Files,
+    /// The remembered voices, reached from the files page.
+    Voices,
+}
+
+impl Sub {
+    /// The page that «back» leads to; `None` is the main view.
+    fn parent(self) -> Option<Self> {
+        match self {
+            Self::Api => Some(Self::Models),
+            Self::Voices => Some(Self::Files),
+            _ => None,
+        }
+    }
 }
 
 struct Tween {
@@ -567,6 +587,7 @@ impl Settings {
             (None, Sub::Update) => "update-open",
             (None, Sub::Api) => "change-model",
             (None, Sub::Files) => "files-open",
+            (None, Sub::Voices) => "files-open",
         }
         .into();
         let handle = self.handle(&id, cx);
@@ -698,11 +719,11 @@ impl Settings {
                     self.stop_deleting(window, cx);
                 } else if self.clients.confirm.is_some() {
                     self.keep_client(window, cx);
-                } else if self.stop_reading(window, cx) {
+                } else if self.close_menu(window, cx) || self.stop_reading(window, cx) {
                 } else if self.page {
-                    let to = (self.sub == Sub::Api).then_some(Sub::Models);
+                    let to = self.sub.parent();
                     self.show_page(to, window, cx);
-                } else if !self.close_menu(window, cx) {
+                } else {
                     window.remove_window();
                 }
                 cx.stop_propagation();
@@ -938,6 +959,7 @@ impl Render for Settings {
             Sub::Update => self.update_page(colors, cx),
             Sub::Api => self.api_page(colors, cx),
             Sub::Files => self.files_page(colors, cx),
+            Sub::Voices => self.voices_page(colors, cx),
         });
         let at = |offset: f32| {
             div()

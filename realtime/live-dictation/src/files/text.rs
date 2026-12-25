@@ -5,6 +5,7 @@
 use std::{
     fs::{self, File},
     io::{self, Write as _},
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -41,10 +42,22 @@ fn ends_sentence(text: &str) -> bool {
 
 /// Adds words to the phrases collected so far.
 pub fn extend(phrases: &mut Vec<Phrase>, words: &[Word]) {
-    for word in words.iter().filter(|w| !w.text.is_empty()) {
+    extend_speaking(phrases, words, &[]);
+}
+
+/// The same with the speaker of every word, as `speakers::assign` tells them: a phrase is
+/// one person's.
+pub fn extend_speaking(phrases: &mut Vec<Phrase>, words: &[Word], speakers: &[Option<u32>]) {
+    let speakers = speakers.iter().copied().chain(std::iter::repeat(None));
+    for (word, speaker) in words
+        .iter()
+        .zip(speakers)
+        .filter(|(w, _)| !w.text.is_empty())
+    {
         match phrases.last_mut() {
             Some(last)
-                if !ends_sentence(&last.text)
+                if last.speaker == speaker
+                    && !ends_sentence(&last.text)
                     && word.start_ms.saturating_sub(last.end_ms) < PHRASE_PAUSE
                     && last.text.chars().count() + word.text.chars().count() < PHRASE_CHARS
                     && word.end_ms.saturating_sub(last.start_ms) <= PHRASE_MS =>
@@ -57,7 +70,7 @@ pub fn extend(phrases: &mut Vec<Phrase>, words: &[Word]) {
                 start_ms: word.start_ms,
                 end_ms: word.end_ms,
                 text: word.text.clone(),
-                speaker: None,
+                speaker,
             }),
         }
     }
@@ -68,24 +81,34 @@ pub struct Paragraph {
     pub start_ms: u64,
     pub speaker: Option<u32>,
     pub text: String,
+    /// The phrases it is made of.
+    pub phrases: Range<usize>,
+}
+
+/// What speaker `number` is called: the typed name, or their number.
+pub fn label(names: &[String], number: u32) -> String {
+    match names.get(number.saturating_sub(1) as usize) {
+        Some(name) if !name.is_empty() => name.clone(),
+        _ => format!("Говорящий {number}"),
+    }
 }
 
 fn cleaned<'a>(
     phrases: &'a [Phrase],
     vocabulary: &'a Vocabulary,
-) -> impl Iterator<Item = (&'a Phrase, String)> {
-    phrases.iter().filter_map(|phrase| {
+) -> impl Iterator<Item = (usize, &'a Phrase, String)> {
+    phrases.iter().enumerate().filter_map(|(index, phrase)| {
         let text = vocabulary.apply(&phrase.text).trim().to_owned();
         text.chars()
             .any(char::is_alphanumeric)
-            .then_some((phrase, text))
+            .then_some((index, phrase, text))
     })
 }
 
 pub fn paragraphs(phrases: &[Phrase], vocabulary: &Vocabulary) -> Vec<Paragraph> {
     let mut paragraphs: Vec<Paragraph> = Vec::new();
     let mut end = 0;
-    for (phrase, text) in cleaned(phrases, vocabulary) {
+    for (index, phrase, text) in cleaned(phrases, vocabulary) {
         let next = paragraphs.last().is_none_or(|p| {
             let length = p.text.chars().count();
             let pause = phrase.start_ms.saturating_sub(end);
@@ -100,11 +123,13 @@ pub fn paragraphs(phrases: &[Phrase], vocabulary: &Vocabulary) -> Vec<Paragraph>
             Some(last) if !next => {
                 last.text.push(' ');
                 last.text.push_str(&text);
+                last.phrases.end = index + 1;
             }
             _ => paragraphs.push(Paragraph {
                 start_ms: phrase.start_ms,
                 speaker: phrase.speaker,
                 text,
+                phrases: index..index + 1,
             }),
         }
     }
@@ -137,13 +162,22 @@ impl Format {
     }
 }
 
-pub fn plain(phrases: &[Phrase], vocabulary: &Vocabulary, stamps: bool) -> String {
+pub fn plain(
+    phrases: &[Phrase],
+    names: &[String],
+    vocabulary: &Vocabulary,
+    stamps: bool,
+) -> String {
     let mut out: Vec<String> = Vec::new();
     for p in paragraphs(phrases, vocabulary) {
+        let text = match p.speaker {
+            Some(speaker) => format!("{}: {}", label(names, speaker), p.text),
+            None => p.text,
+        };
         out.push(if stamps {
-            format!("[{}] {}", clock(p.start_ms), p.text)
+            format!("[{}] {text}", clock(p.start_ms))
         } else {
-            p.text
+            text
         });
     }
     out.join("\n\n")
@@ -159,10 +193,14 @@ fn srt_time(ms: u64) -> String {
     )
 }
 
-fn srt(phrases: &[Phrase], vocabulary: &Vocabulary) -> String {
+fn srt(phrases: &[Phrase], names: &[String], vocabulary: &Vocabulary) -> String {
     cleaned(phrases, vocabulary)
         .enumerate()
-        .map(|(i, (p, text))| {
+        .map(|(i, (_, p, text))| {
+            let text = match p.speaker {
+                Some(speaker) => format!("{}: {text}", label(names, speaker)),
+                None => text,
+            };
             format!(
                 "{}\n{} --> {}\n{text}\n\n",
                 i + 1,
@@ -178,11 +216,12 @@ pub fn render(
     format: Format,
     title: &str,
     phrases: &[Phrase],
+    names: &[String],
     vocabulary: &Vocabulary,
     stamps: bool,
 ) -> String {
     match format {
-        Format::Txt => plain(phrases, vocabulary, stamps) + "\n",
+        Format::Txt => plain(phrases, names, vocabulary, stamps) + "\n",
         Format::Markdown => {
             let mut out = format!("# {title}\n");
             for p in paragraphs(phrases, vocabulary) {
@@ -190,25 +229,32 @@ pub fn render(
                 if stamps {
                     out.push_str(&format!("**{}** ", clock(p.start_ms)));
                 }
+                if let Some(speaker) = p.speaker {
+                    out.push_str(&format!("**{}:** ", label(names, speaker)));
+                }
                 out.push_str(&p.text);
                 out.push('\n');
             }
             out
         }
-        Format::Srt => srt(phrases, vocabulary),
+        Format::Srt => srt(phrases, names, vocabulary),
     }
 }
 
-fn json(title: &str, model: &str, phrases: &[Phrase]) -> String {
+fn json(title: &str, model: &str, phrases: &[Phrase], names: &[String]) -> String {
     let segments: Vec<_> = phrases
         .iter()
         .map(|p| {
-            serde_json::json!({
+            let mut segment = serde_json::json!({
                 "start_ms": p.start_ms,
                 "end_ms": p.end_ms,
                 "speaker": p.speaker,
                 "text": p.text,
-            })
+            });
+            if let Some(speaker) = p.speaker {
+                segment["speaker_name"] = label(names, speaker).into();
+            }
+            segment
         })
         .collect();
     serde_json::json!({"source": title, "model": model, "segments": segments}).to_string()
@@ -255,6 +301,63 @@ fn free<T>(
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
+/// A result read back from its `transcript.json`.
+pub struct Saved {
+    pub title: String,
+    pub model: String,
+    pub phrases: Vec<Phrase>,
+    pub names: Vec<String>,
+    /// The files beside it, as they were written if nobody changed them.
+    pub written: Vec<Written>,
+}
+
+/// `None` if this is not a result of ours.
+pub fn load(path: &Path, vocabulary: &Vocabulary) -> Option<Saved> {
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let mut names: Vec<String> = Vec::new();
+    let mut phrases = Vec::new();
+    for segment in value["segments"].as_array()? {
+        // Far more people than any recording has: a broken file.
+        let speaker = segment["speaker"]
+            .as_u64()
+            .filter(|&s| (1..=999).contains(&s));
+        let speaker = speaker.map(|s| s as u32);
+        if let (Some(number), Some(name)) = (speaker, segment["speaker_name"].as_str())
+            && name != label(&[], number)
+        {
+            names.resize(names.len().max(number as usize), String::new());
+            names[number as usize - 1] = name.into();
+        }
+        phrases.push(Phrase {
+            start_ms: segment["start_ms"].as_u64()?,
+            end_ms: segment["end_ms"].as_u64()?,
+            text: segment["text"].as_str()?.into(),
+            speaker,
+        });
+    }
+    let title = value["source"].as_str()?.to_owned();
+    let model = value["model"].as_str()?.to_owned();
+    let folder = path.parent()?;
+    let written = outputs(&title, &model, &phrases, &names, vocabulary)
+        .into_iter()
+        .map(|(name, content)| Written {
+            path: if name.ends_with(".json") {
+                path.to_owned()
+            } else {
+                folder.join(name)
+            },
+            content,
+        })
+        .collect();
+    Some(Saved {
+        title,
+        model,
+        phrases,
+        names,
+        written,
+    })
+}
+
 /// Writes a new file at `wanted` or beside it; nothing that exists is replaced.
 pub fn write_new(wanted: &Path, content: &str) -> io::Result<PathBuf> {
     let parent = wanted.parent().unwrap_or(Path::new("."));
@@ -278,14 +381,39 @@ pub fn write_new(wanted: &Path, content: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// A file written for a result, and what was put into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub path: PathBuf,
+    content: String,
+}
+
+/// The files of a result, in the order `Written` keeps them.
+fn outputs(
+    title: &str,
+    model: &str,
+    phrases: &[Phrase],
+    names: &[String],
+    vocabulary: &Vocabulary,
+) -> [(&'static str, String); 4] {
+    let render = |format, stamps| render(format, title, phrases, names, vocabulary, stamps);
+    [
+        ("transcript.txt", render(Format::Txt, false)),
+        ("transcript.md", render(Format::Markdown, true)),
+        ("transcript.srt", render(Format::Srt, false)),
+        ("transcript.json", json(title, model, phrases, names)),
+    ]
+}
+
 /// Saves a finished result into a folder of its own under `root`.
 pub fn save(
     root: &Path,
     title: &str,
     model: &str,
     phrases: &[Phrase],
+    names: &[String],
     vocabulary: &Vocabulary,
-) -> io::Result<PathBuf> {
+) -> io::Result<(PathBuf, Vec<Written>)> {
     fs::create_dir_all(root)?;
     let stem = Path::new(title)
         .file_stem()
@@ -296,25 +424,42 @@ pub fn save(
         stem = "Запись".into();
     }
     let (folder, ()) = free(root, &stem, "", |path| fs::create_dir(path))?;
-    let files = [
-        (
-            "transcript.txt",
-            render(Format::Txt, title, phrases, vocabulary, false),
-        ),
-        (
-            "transcript.md",
-            render(Format::Markdown, title, phrases, vocabulary, true),
-        ),
-        (
-            "transcript.srt",
-            render(Format::Srt, title, phrases, vocabulary, false),
-        ),
-        ("transcript.json", json(title, model, phrases)),
-    ];
-    for (name, content) in files {
-        write_new(&folder.join(name), &content)?;
+    let mut written = Vec::new();
+    for (name, content) in outputs(title, model, phrases, names, vocabulary) {
+        let path = write_new(&folder.join(name), &content)?;
+        written.push(Written { path, content });
     }
-    Ok(folder)
+    Ok((folder, written))
+}
+
+/// Brings the files of `save` up to date. One that was changed since is left as it is and
+/// the new text goes beside it; one that was taken away stays away.
+pub fn rewrite(
+    written: &mut [Written],
+    title: &str,
+    model: &str,
+    phrases: &[Phrase],
+    names: &[String],
+    vocabulary: &Vocabulary,
+) -> io::Result<()> {
+    let new = outputs(title, model, phrases, names, vocabulary);
+    for (file, (_, content)) in written.iter_mut().zip(new) {
+        if content == file.content {
+            continue;
+        }
+        match fs::read(&file.path) {
+            Ok(found) if found == file.content.as_bytes() => {
+                // Whole or not at all.
+                let beside = write_new(&file.path.with_extension("new"), &content)?;
+                fs::rename(beside, &file.path)?;
+            }
+            Ok(_) => file.path = write_new(&file.path, &content)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+        file.content = content;
+    }
+    Ok(())
 }
 
 pub fn save_message(error: &io::Error) -> String {
@@ -362,14 +507,80 @@ mod tests {
             fillers: true,
             ..Config::default()
         });
-        let srt = render(Format::Srt, "a", &sample(), &vocabulary, false);
+        let srt = render(Format::Srt, "a", &sample(), &[], &vocabulary, false);
         assert!(
             srt.starts_with("1\n00:00:00,120 --> 00:00:00,900\nПривет."),
             "{srt}"
         );
         assert!(srt.contains("3\n01:02:03,004 --> 01:02:03,204\nКонец\n\n"));
-        let text = plain(&sample(), &vocabulary, true);
+        let text = plain(&sample(), &[], &vocabulary, true);
         assert_eq!(text, "[00:00] Привет. Это проверка.\n\n[1:02:03] Конец");
+    }
+
+    #[test]
+    fn a_change_of_speaker_ends_a_phrase_and_a_paragraph() {
+        let mut phrases = Vec::new();
+        extend_speaking(
+            &mut phrases,
+            &[
+                word(0, 200, "а"),
+                word(200, 400, "потом"),
+                word(400, 600, "нет"),
+            ],
+            &[Some(1), Some(1), Some(2)],
+        );
+        let said: Vec<_> = phrases
+            .iter()
+            .map(|p| (p.speaker, p.text.as_str()))
+            .collect();
+        assert_eq!(said, [(Some(1), "а потом"), (Some(2), "нет")]);
+        let paragraphs = paragraphs(&phrases, &Vocabulary::new(&Config::default()));
+        assert_eq!(paragraphs.len(), 2);
+        assert_eq!(paragraphs[1].speaker, Some(2));
+    }
+
+    #[test]
+    fn every_format_names_the_speakers() {
+        let vocabulary = Vocabulary::new(&Config::default());
+        let mut phrases = Vec::new();
+        extend_speaking(
+            &mut phrases,
+            &[word(0, 200, "Да."), word(1_000, 1_200, "Нет.")],
+            &[Some(1), Some(2)],
+        );
+        let names = ["Катя".to_owned()];
+        let of = |format| render(format, "a", &phrases, &names, &vocabulary, false);
+        assert_eq!(of(Format::Txt), "Катя: Да.\n\nГоворящий 2: Нет.\n");
+        assert_eq!(
+            of(Format::Markdown),
+            "# a\n\n**Катя:** Да.\n\n**Говорящий 2:** Нет.\n"
+        );
+        assert!(of(Format::Srt).contains("\nКатя: Да.\n\n2\n"));
+        assert!(json("a", "m", &phrases, &names).contains(r#""speaker_name":"Катя""#));
+        assert!(!json("a", "m", &sample(), &names).contains("speaker_name"));
+    }
+
+    #[test]
+    fn only_untouched_files_are_rewritten() {
+        let root = std::env::temp_dir().join(format!("kwispr-rewrite-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let vocabulary = Vocabulary::new(&Config::default());
+        let mut phrases = Vec::new();
+        extend_speaking(&mut phrases, &[word(0, 200, "Да.")], &[Some(1)]);
+        let (folder, mut written) = save(&root, "a.ogg", "m", &phrases, &[], &vocabulary).unwrap();
+        fs::write(folder.join("transcript.md"), "мои правки").unwrap();
+        fs::remove_file(folder.join("transcript.srt")).unwrap();
+        fs::write(folder.join("other.txt"), "чужой").unwrap();
+        let names = ["Катя".to_owned()];
+        rewrite(&mut written, "a.ogg", "m", &phrases, &names, &vocabulary).unwrap();
+        let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+        assert_eq!(read("transcript.txt"), "Катя: Да.\n");
+        assert_eq!(read("transcript.md"), "мои правки");
+        assert!(read("transcript (2).md").contains("Катя"));
+        assert!(!folder.join("transcript.srt").exists());
+        assert_eq!(read("other.txt"), "чужой");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 5);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -377,8 +588,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("kwispr-save-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let vocabulary = Vocabulary::new(&Config::default());
-        let first = save(&root, "call.mkv", "m", &sample(), &vocabulary).unwrap();
-        let second = save(&root, "call.ogg", "m", &sample(), &vocabulary).unwrap();
+        let (first, _) = save(&root, "call.mkv", "m", &sample(), &[], &vocabulary).unwrap();
+        let (second, _) = save(&root, "call.ogg", "m", &sample(), &[], &vocabulary).unwrap();
         assert_eq!(first, root.join("call"));
         assert_eq!(second, root.join("call (2)"));
         let taken = first.join("transcript.txt");

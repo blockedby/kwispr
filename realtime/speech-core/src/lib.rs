@@ -11,6 +11,7 @@ pub mod device;
 pub mod gigaam;
 pub mod publication;
 pub mod remote;
+pub mod voice;
 pub mod wire;
 
 use std::path::PathBuf;
@@ -25,6 +26,15 @@ const CUT_WINDOW: usize = SAMPLE_RATE as usize / 10;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Word {
     pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// A stretch in which one speaker talks. Stretches of different speakers may overlap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn {
+    /// Stays the same person through the whole recording.
+    pub speaker: u32,
     pub start_ms: u64,
     pub end_ms: u64,
 }

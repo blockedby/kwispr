@@ -94,7 +94,7 @@ pub fn run() -> Result<(), String> {
     serve(
         io::stdin().lock(),
         Box::new(io::stdout()),
-        Setup::new(crate::http::socket_path()),
+        Setup::new(crate::http::socket_path(), crate::control::socket_path()),
     )
     .map_err(|e| e.to_string())
 }
